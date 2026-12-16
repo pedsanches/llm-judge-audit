@@ -695,7 +695,7 @@
         5.52
       ],
       "ci_method": "newcombe_method_10",
-      "p_value_exact_unrounded": 0.5052364407669357,
+      "p_value_exact_unrounded": 0.5052364407669359,
       "p_value_exact": 0.505236
     },
     "cheap_vs_lexical": {
@@ -714,7 +714,7 @@
         17.57
       ],
       "ci_method": "newcombe_method_10",
-      "p_value_exact_unrounded": 1.0064989577328082e-06,
+      "p_value_exact_unrounded": 1.0064989577328037e-06,
       "p_value_exact": 1e-06
     },
     "strong_vs_lexical": {
@@ -733,7 +733,7 @@
         19.85
       ],
       "ci_method": "newcombe_method_10",
-      "p_value_exact_unrounded": 2.0988443277940067e-06,
+      "p_value_exact_unrounded": 2.098844327794008e-06,
       "p_value_exact": 2e-06
     }
   },
@@ -833,7 +833,7 @@
           14.96
         ],
         "ci_method": "newcombe_method_10",
-        "p_value_exact_unrounded": 0.24296021728332556,
+        "p_value_exact_unrounded": 0.24296021728332562,
         "p_value_exact": 0.24296
       },
       "strong_vs_lexical": {
@@ -852,7 +852,7 @@
           14.39
         ],
         "ci_method": "newcombe_method_10",
-        "p_value_exact_unrounded": 0.31232680747326935,
+        "p_value_exact_unrounded": 0.31232680747326924,
         "p_value_exact": 0.312327
       }
     },
@@ -911,7 +911,7 @@
           14.34
         ],
         "ci_method": "newcombe_method_10",
-        "p_value_exact_unrounded": 0.31232680747326935,
+        "p_value_exact_unrounded": 0.31232680747326924,
         "p_value_exact": 0.312327
       }
     }
@@ -919,7 +919,7 @@
   "promotion_decision": {
     "rule": "delta_strong_minus_cheap >= 0.03 AND p_value_exact < 0.05",
     "delta_strong_minus_cheap_exact": 0.015555555555555555,
-    "p_value_exact_unrounded": 0.5052364407669357,
+    "p_value_exact_unrounded": 0.5052364407669359,
     "meets_delta_threshold": false,
     "meets_p_threshold": false,
     "verdict": "prefer_cheap"

@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 from scipy.stats import beta as beta_dist
-from scipy.stats import binom, binomtest, norm
+from scipy.stats import binom, norm
 
 ITT_KAPPA_LABELS = ("clean", "hallucinated", "invalid")
 BINARY_KAPPA_LABELS = ("clean", "hallucinated")
@@ -292,7 +292,12 @@ def exact_mcnemar(
     b = sum(1 for a, b_val in zip(correct_a, correct_b, strict=True) if (not a) and b_val)
     c = sum(1 for a, b_val in zip(correct_a, correct_b, strict=True) if a and (not b_val))
     n_disc = b + c
-    p_value = 1.0 if n_disc == 0 else float(binomtest(min(b, c), n_disc, 0.5).pvalue)
+    if n_disc == 0:
+        p_value = 1.0
+    else:
+        tail_num = 2 * sum(math.comb(n_disc, k) for k in range(min(b, c) + 1))
+        denom = 1 << n_disc
+        p_value = 1.0 if tail_num >= denom else tail_num / denom
 
     delta = (b - c) / n
     ci_low, ci_high = newcombe_paired_ci(both_ok, b, c, both_bad, alpha=alpha)
