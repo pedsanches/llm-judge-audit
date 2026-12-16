@@ -1,0 +1,39 @@
+[project]
+name = "llm-judge-audit"
+version = "0.1.0"
+description = "How many human labels before you can trust an LLM judge? Reproducible statistical audit harness built on inspect-ai."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "boto3>=1.43.117",
+    "inspect-ai>=0.3.298",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+    "scipy>=1.18.1",
+]
+
+[project.scripts]
+eval-audit = "eval_audit.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eval_audit"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
