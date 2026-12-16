@@ -2,7 +2,8 @@
 
 Raw texts are never committed to this repository (RAGTruth derives from CNN/DM, MS MARCO,
 and Yelp). Instead, this module pins the upstream commit SHA, verifies raw SHA-256 hashes,
-and stores only record IDs and split hashes in ``manifests/dataset_manifest.json``.
+and stores record IDs, text-free metadata hashes, and split hashes in
+``manifests/dataset_manifest.json``.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
@@ -27,6 +29,7 @@ EXPECTED_RAW_SHA256 = {
 TASK_TYPES = ("Data2txt", "QA", "Summary")
 DEFAULT_SEED = 20261216
 DEV_PER_TASK = 30  # 90 total dev cases (30 per task type), drawn strictly from train
+_WS_RE = re.compile(r"\s+")
 
 
 def sha256_file(path: Path) -> str:
@@ -43,6 +46,26 @@ def sha256_jsonl_rows(rows: list[dict[str, Any]]) -> str:
         line = json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n"
         h.update(line.encode("utf-8"))
     return h.hexdigest()
+
+
+def sha256_case_metadata(rows: list[dict[str, Any]]) -> str:
+    """Deterministic text-free hash of case IDs, source IDs, task types, generators, and gold."""
+    h = hashlib.sha256()
+    for row in sorted(rows, key=lambda r: str(r["id"])):
+        meta = {
+            "id": str(row["id"]),
+            "source_id": str(row["source_id"]),
+            "task_type": str(row["task_type"]),
+            "generator_model": str(row["generator_model"]),
+            "gold": bool(row["gold"] if "gold" in row else row["hallucinated"]),
+        }
+        line = json.dumps(meta, sort_keys=True, ensure_ascii=False) + "\n"
+        h.update(line.encode("utf-8"))
+    return h.hexdigest()
+
+
+def _norm_text(text: str) -> str:
+    return _WS_RE.sub(" ", text).strip().lower()
 
 
 def download_raw_ragtruth(raw_dir: Path) -> dict[str, str]:
@@ -94,11 +117,76 @@ def _select_one_per_source(
     for sid in sorted(source_ids):
         candidates = sorted(by_source[sid], key=lambda r: (r["model"], str(r["id"])))
         rng.shuffle(candidates)
-        # Pick the candidate whose generator model has been selected least so far
         chosen = min(candidates, key=lambda r: (model_counts[r["model"]], str(r["id"])))
         model_counts[chosen["model"]] += 1
         selected.append(chosen)
     return selected
+
+
+def _validate_split_invariants(
+    dev_rows: list[dict[str, Any]],
+    test_rows: list[dict[str, Any]],
+    raw_responses_by_id: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    """Enforce source-disjointness, cardinality, split hygiene, and quality invariants."""
+    for name, expected_upstream, rows in (
+        ("dev", "train", dev_rows),
+        ("test", "test", test_rows),
+    ):
+        if not rows:
+            raise ValueError(f"Split '{name}' is empty.")
+        ids = [str(r["id"]) for r in rows]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"Duplicate response id in '{name}' split.")
+        sids = [str(r["source_id"]) for r in rows]
+        if len(set(sids)) != len(sids):
+            raise ValueError(f"Duplicate source_id in '{name}' split (clustering violation).")
+        for r in rows:
+            if r["task_type"] not in TASK_TYPES:
+                raise ValueError(f"Unexpected task_type {r['task_type']!r} in '{name}' split.")
+            if r["upstream_split"] != expected_upstream:
+                raise ValueError(
+                    f"Split leakage: row {r['id']} in '{name}' came from upstream "
+                    f"split {r['upstream_split']!r} (expected {expected_upstream!r})."
+                )
+            if raw_responses_by_id is not None:
+                raw_r = raw_responses_by_id.get(str(r["id"]))
+                if raw_r is None or raw_r.get("quality") != "good":
+                    raise ValueError(
+                        f"Row {r['id']} in '{name}' failed quality == 'good' invariant."
+                    )
+
+    dev_sids = {str(r["source_id"]) for r in dev_rows}
+    test_sids = {str(r["source_id"]) for r in test_rows}
+    if not dev_sids.isdisjoint(test_sids):
+        raise ValueError("Source ID leakage detected between dev and test splits.")
+
+    dev_ctx = {_norm_text(r["source_context"]) for r in dev_rows}
+    test_ctx = {_norm_text(r["source_context"]) for r in test_rows}
+    if not dev_ctx.isdisjoint(test_ctx):
+        raise ValueError("Normalized source_context overlap detected between dev and test splits.")
+
+
+def _summarize_split(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_task: dict[str, dict[str, int]] = {}
+    by_gen: dict[str, int] = defaultdict(int)
+    for row in rows:
+        tt = row["task_type"]
+        by_task.setdefault(tt, {"total": 0, "hallucinated": 0})
+        by_task[tt]["total"] += 1
+        by_task[tt]["hallucinated"] += int(row["hallucinated"])
+        by_gen[row["generator_model"]] += 1
+    return {
+        "n": len(rows),
+        "unique_sources": len({r["source_id"] for r in rows}),
+        "hallucinated_count": sum(int(r["hallucinated"]) for r in rows),
+        "hallucinated_rate": round(sum(int(r["hallucinated"]) for r in rows) / len(rows), 4),
+        "by_task": dict(sorted(by_task.items())),
+        "by_generator_model": dict(sorted(by_gen.items())),
+        "sha256": sha256_jsonl_rows(rows),
+        "case_metadata_sha256": sha256_case_metadata(rows),
+        "ids": [r["id"] for r in rows],
+    }
 
 
 def build_frozen_splits(
@@ -167,13 +255,37 @@ def build_frozen_splits(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         dev_rows = [materialize(responses_by_id[rid]) for rid in manifest["splits"]["dev"]["ids"]]
         test_rows = [materialize(responses_by_id[rid]) for rid in manifest["splits"]["test"]["ids"]]
+        _validate_split_invariants(dev_rows, test_rows, raw_responses_by_id=responses_by_id)
+
+        manifest_updated = False
         for name, rows in (("dev", dev_rows), ("test", test_rows)):
-            actual_hash = sha256_jsonl_rows(rows)
-            expected_hash = manifest["splits"][name]["sha256"]
-            if actual_hash != expected_hash:
+            spec = manifest["splits"][name]
+            recomputed = _summarize_split(rows)
+            if recomputed["sha256"] != spec["sha256"]:
                 raise ValueError(
-                    f"Frozen {name} split hash mismatch: expected {expected_hash}, got {actual_hash}"
+                    f"Frozen {name} split hash mismatch: expected {spec['sha256']}, "
+                    f"got {recomputed['sha256']}"
                 )
+            for key in (
+                "n",
+                "unique_sources",
+                "hallucinated_count",
+                "by_task",
+                "by_generator_model",
+                "ids",
+            ):
+                if recomputed[key] != spec[key]:
+                    raise ValueError(f"Frozen {name} split metadata mismatch on '{key}'.")
+            if "case_metadata_sha256" not in spec:
+                spec["case_metadata_sha256"] = recomputed["case_metadata_sha256"]
+                manifest_updated = True
+            elif spec["case_metadata_sha256"] != recomputed["case_metadata_sha256"]:
+                raise ValueError(f"Frozen {name} split case_metadata_sha256 mismatch.")
+        if manifest_updated:
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
     else:
         rng = random.Random(seed)
         dev_raw: list[dict[str, Any]] = []
@@ -186,35 +298,7 @@ def build_frozen_splits(
 
         dev_rows = [materialize(r) for r in sorted(dev_raw, key=lambda x: str(x["id"]))]
         test_rows = [materialize(r) for r in sorted(test_raw, key=lambda x: str(x["id"]))]
-
-        # Hard invariants: zero source overlap, strictly 1 response per source_id
-        dev_sids = {r["source_id"] for r in dev_rows}
-        test_sids = {r["source_id"] for r in test_rows}
-        assert len(dev_sids) == len(dev_rows), "Duplicate source_id in dev split"
-        assert len(test_sids) == len(test_rows), "Duplicate source_id in test split"
-        assert dev_sids.isdisjoint(test_sids), "Source leakage between dev and test splits"
-
-        def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
-            by_task: dict[str, dict[str, int]] = {}
-            by_gen: dict[str, int] = defaultdict(int)
-            for row in rows:
-                tt = row["task_type"]
-                by_task.setdefault(tt, {"total": 0, "hallucinated": 0})
-                by_task[tt]["total"] += 1
-                by_task[tt]["hallucinated"] += int(row["hallucinated"])
-                by_gen[row["generator_model"]] += 1
-            return {
-                "n": len(rows),
-                "unique_sources": len({r["source_id"] for r in rows}),
-                "hallucinated_count": sum(int(r["hallucinated"]) for r in rows),
-                "hallucinated_rate": round(
-                    sum(int(r["hallucinated"]) for r in rows) / len(rows), 4
-                ),
-                "by_task": by_task,
-                "by_generator_model": dict(sorted(by_gen.items())),
-                "sha256": sha256_jsonl_rows(rows),
-                "ids": [r["id"] for r in rows],
-            }
+        _validate_split_invariants(dev_rows, test_rows, raw_responses_by_id=responses_by_id)
 
         manifest = {
             "upstream": {
@@ -230,12 +314,12 @@ def build_frozen_splits(
                 "rationale": (
                     "RAGTruth has 6 model responses per source_id. Sampling strictly 1 response "
                     "per unique source_id eliminates document-level clustering and makes paired "
-                    "McNemar and i.i.d. bootstrap intervals valid by design."
+                    "McNemar and subsampling analyses valid by design."
                 ),
             },
             "splits": {
-                "dev": summarize(dev_rows),
-                "test": summarize(test_rows),
+                "dev": _summarize_split(dev_rows),
+                "test": _summarize_split(test_rows),
             },
         }
         manifest_path.write_text(
@@ -252,9 +336,45 @@ def build_frozen_splits(
     return manifest
 
 
+def load_manifest(repo_root: Path) -> dict[str, Any]:
+    manifest_path = repo_root / "manifests" / "dataset_manifest.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Manifest not found: {manifest_path}")
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
 def load_frozen_split(repo_root: Path, split: str) -> list[dict[str, Any]]:
+    """Load a frozen split and verify its exact IDs, cardinality, and SHA-256 against manifest."""
+    if split not in ("dev", "test"):
+        raise ValueError(f"Unsupported split {split!r}; expected 'dev' or 'test'.")
+    manifest = load_manifest(repo_root)
+    spec = manifest["splits"][split]
+
     path = repo_root / "data" / "frozen" / f"{split}.jsonl"
     if not path.exists():
         raise FileNotFoundError(f"Frozen split not found: {path}. Run `make data` first.")
     with path.open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f]
+        rows = [json.loads(line) for line in f]
+
+    if len(rows) != spec["n"]:
+        raise ValueError(
+            f"Frozen split '{split}' row count mismatch: expected {spec['n']}, got {len(rows)}."
+        )
+    ids = [str(r["id"]) for r in rows]
+    if ids != spec["ids"]:
+        raise ValueError(
+            f"Frozen split '{split}' IDs do not match manifests/dataset_manifest.json."
+        )
+    actual_hash = sha256_jsonl_rows(rows)
+    if actual_hash != spec["sha256"]:
+        raise ValueError(
+            f"Frozen split '{split}' SHA-256 mismatch: expected {spec['sha256']}, got {actual_hash}."
+        )
+    if "case_metadata_sha256" in spec:
+        meta_hash = sha256_case_metadata(rows)
+        if meta_hash != spec["case_metadata_sha256"]:
+            raise ValueError(
+                f"Frozen split '{split}' case_metadata_sha256 mismatch: "
+                f"expected {spec['case_metadata_sha256']}, got {meta_hash}."
+            )
+    return rows

@@ -6,7 +6,11 @@ import argparse
 import json
 from pathlib import Path
 
-from eval_audit.baseline import evaluate_lexical_baseline, tune_lexical_threshold
+from eval_audit.baseline import (
+    FROZEN_DEV_THRESHOLDS,
+    evaluate_lexical_baseline,
+    tune_lexical_threshold,
+)
 from eval_audit.data import build_frozen_splits, load_frozen_split
 from eval_audit.extract import extract_eval_log
 from eval_audit.report import build_results, generate_figures, sync_readme, verify_readme_sync
@@ -21,12 +25,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("prepare-data", help="Download RAGTruth and freeze dev/test splits")
-    sub.add_parser("baseline", help="Tune lexical baseline on dev and evaluate frozen on test")
+    sub.add_parser("baseline", help="Verify dev lexical thresholds and evaluate frozen on test")
 
     p_ext = sub.add_parser("extract", help="Extract sanitized JSONL from an inspect-ai .eval log")
     p_ext.add_argument("--log", required=True, type=Path)
     p_ext.add_argument("--out", required=True, type=Path)
     p_ext.add_argument("--split", default="test")
+    p_ext.add_argument("--allow-partial", action="store_true")
 
     sub.add_parser("report", help="Recompute results.json, figures, and sync README offline")
     sub.add_parser("verify-readme", help="Verify README.md matches artifacts/results.json")
@@ -48,8 +53,13 @@ def main(argv: list[str] | None = None) -> int:
         dev_rows = load_frozen_split(root, "dev")
         test_rows = load_frozen_split(root, "test")
         tuning = tune_lexical_threshold(dev_rows)
-        tau_map = {tt: info["threshold"] for tt, info in tuning["by_task"].items()}
-        summary, records = evaluate_lexical_baseline(test_rows, tau_map)
+        recomputed_map = {tt: info["threshold"] for tt, info in tuning["by_task"].items()}
+        if recomputed_map != FROZEN_DEV_THRESHOLDS:
+            raise ValueError(
+                f"Dev tuning diverged from frozen thresholds: got {recomputed_map}, "
+                f"expected {FROZEN_DEV_THRESHOLDS}."
+            )
+        summary, records = evaluate_lexical_baseline(test_rows, FROZEN_DEV_THRESHOLDS)
         runs_dir = root / "artifacts" / "runs"
         runs_dir.mkdir(parents=True, exist_ok=True)
         (runs_dir / "dev_lexical_tuning.json").write_text(
@@ -59,13 +69,19 @@ def main(argv: list[str] | None = None) -> int:
             for rec in records:
                 f.write(json.dumps(rec, sort_keys=True) + "\n")
         print(
-            f"Lexical baseline tuned per-task on dev ({tau_map}); "
+            f"Lexical baseline verified on dev ({FROZEN_DEV_THRESHOLDS}); "
             f"test ITT acc={summary['itt_accuracy']}, kappa={summary['kappa_itt']}"
         )
         return 0
 
     if args.cmd == "extract":
-        info = extract_eval_log(args.log, args.out, expected_split=args.split)
+        info = extract_eval_log(
+            args.log,
+            args.out,
+            repo_root=root,
+            expected_split=args.split,
+            require_full_split=not args.allow_partial,
+        )
         print(json.dumps(info, indent=2))
         return 0
 

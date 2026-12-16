@@ -1,7 +1,8 @@
 """Pinned AWS Bedrock (us-east-1, Standard On-Demand) token pricing table.
 
-Unknown models explicitly return ``None`` and trip ``cost_attribution_complete = False``
-so missing prices are never silently misreported as $0.00.
+Unknown models or unexpected prompt-cache token counts explicitly return ``None``
+and trip ``cost_attribution_complete = False`` so missing or distorted prices are
+never silently misreported as $0.00.
 """
 
 from __future__ import annotations
@@ -18,35 +19,35 @@ class ModelPrice:
     source_note: str
 
 
-# Prices in USD per 1,000,000 tokens (AWS Bedrock us-east-1 On-Demand, checked 2026-12-16)
+# Prices in USD per 1,000,000 tokens (AWS Bedrock us-east-1 Standard On-Demand, checked 2026-12-16)
 BEDROCK_PRICES_USD_PER_1M: dict[str, ModelPrice] = {
     "bedrock/zai.glm-4.7-flash": ModelPrice(
         input_per_1m_usd=0.07,
         output_per_1m_usd=0.40,
         provider_family="zai-glm",
         pricing_date="2026-12-16",
-        source_note="AWS Bedrock us-east-1 On-Demand (GLM-4.7-flash)",
+        source_note="AWS Bedrock us-east-1 Standard On-Demand (GLM-4.7-flash)",
     ),
     "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0": ModelPrice(
         input_per_1m_usd=1.00,
         output_per_1m_usd=5.00,
         provider_family="anthropic-claude",
         pricing_date="2026-12-16",
-        source_note="AWS Bedrock us-east-1 On-Demand (Claude Haiku 4.5)",
+        source_note="AWS Bedrock us-east-1 Standard On-Demand (Claude Haiku 4.5)",
     ),
     "bedrock/us.amazon.nova-2-lite-v1:0": ModelPrice(
         input_per_1m_usd=0.30,
         output_per_1m_usd=2.50,
         provider_family="amazon-nova",
         pricing_date="2026-12-16",
-        source_note="AWS Bedrock us-east-1 On-Demand (Amazon Nova 2 Lite)",
+        source_note="AWS Bedrock us-east-1 Standard On-Demand (Amazon Nova 2 Lite)",
     ),
     "bedrock/deepseek.v3.2": ModelPrice(
         input_per_1m_usd=0.62,
         output_per_1m_usd=1.85,
         provider_family="deepseek",
         pricing_date="2026-12-16",
-        source_note="AWS Bedrock us-east-1 On-Demand (DeepSeek V3.2)",
+        source_note="AWS Bedrock us-east-1 Standard On-Demand (DeepSeek V3.2)",
     ),
 }
 
@@ -55,10 +56,20 @@ def estimate_cost_usd(
     model_id: str,
     input_tokens: int | None,
     output_tokens: int | None,
+    *,
+    input_tokens_cache_read: int | None = None,
+    input_tokens_cache_write: int | None = None,
 ) -> float | None:
-    """Return estimated USD cost, or None if pricing or token counts are unavailable."""
+    """Return estimated Standard On-Demand USD cost, or None if unavailable/ambiguous.
+
+    Because prompt caching is disabled in this protocol (``cache_prompt=False``), any
+    non-zero cache read/write token count returns ``None`` rather than silently billing
+    cached tokens at standard input rates.
+    """
     price = BEDROCK_PRICES_USD_PER_1M.get(model_id)
     if price is None or input_tokens is None or output_tokens is None:
+        return None
+    if (input_tokens_cache_read or 0) > 0 or (input_tokens_cache_write or 0) > 0:
         return None
     return (input_tokens / 1_000_000.0) * price.input_per_1m_usd + (
         output_tokens / 1_000_000.0

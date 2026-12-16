@@ -1,7 +1,7 @@
 """Zero-LLM lexical baseline for hallucination detection on RAGTruth.
 
 Computes the fraction of response content tokens absent from the source context
-(novelty rate). Thresholds are tuned strictly on the ``dev`` split **per task type**
+(novelty rate). Thresholds are frozen from the ``dev`` split **per task type**
 (Data2txt, QA, Summary) to maximize within-task Cohen's kappa, avoiding a strawman
 pooled threshold that exploits task-level base-rate differences (Simpson's paradox).
 """
@@ -12,6 +12,12 @@ import re
 from typing import Any
 
 from eval_audit.stats import cohens_kappa, itt_summary
+
+FROZEN_DEV_THRESHOLDS: dict[str, float] = {
+    "Data2txt": 0.61,
+    "QA": 0.30,
+    "Summary": 0.48,
+}
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
@@ -98,7 +104,7 @@ def _grid_search_tau(rows: list[dict[str, Any]]) -> tuple[float, float]:
         tau = step / 100.0
         preds = [s >= tau for s in scores]
         k = cohens_kappa(gold, preds)
-        if k > best_kappa:
+        if k is not None and k > best_kappa:
             best_kappa = k
             best_tau = tau
     return round(best_tau, 2), round(best_kappa, 4)
@@ -114,6 +120,7 @@ def tune_lexical_threshold(dev_rows: list[dict[str, Any]]) -> dict[str, Any]:
         by_task[tt] = {"threshold": tau, "dev_kappa": k, "dev_n": len(sub)}
     return {
         "mode": "per_task_type",
+        "frozen_thresholds": dict(FROZEN_DEV_THRESHOLDS),
         "by_task": by_task,
         "pooled_reference": {
             "threshold": global_tau,
@@ -125,7 +132,7 @@ def tune_lexical_threshold(dev_rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def evaluate_lexical_baseline(
     rows: list[dict[str, Any]],
-    thresholds_by_task: dict[str, float] | float,
+    thresholds_by_task: dict[str, float] | float = FROZEN_DEV_THRESHOLDS,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Apply frozen lexical threshold(s) and return ITT summary + per-case records."""
     records: list[dict[str, Any]] = []
@@ -147,6 +154,8 @@ def evaluate_lexical_baseline(
                 "gold": bool(r["hallucinated"]),
                 "pred": pred,
                 "status": "valid",
+                "stop_reason": "deterministic",
+                "fence_wrapped": False,
                 "score": round(score, 4),
                 "cost_usd": 0.0,
             }

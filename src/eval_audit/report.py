@@ -1,4 +1,4 @@
-"""Generate artifacts/results.json, publication figures, and verify README sync."""
+"""Generate artifacts/results.json, publication figures, and verify README sync (100% offline)."""
 
 from __future__ import annotations
 
@@ -12,18 +12,26 @@ import matplotlib.pyplot as plt
 
 matplotlib.use("Agg")
 
+from eval_audit.data import load_manifest, sha256_case_metadata
+from eval_audit.pricing import assert_no_self_judging
 from eval_audit.stats import (
     aa_reliability,
-    bootstrap_kappa_curve,
+    encode_gold_labels,
+    encode_itt_pred_labels,
+    evaluate_promotion_decision,
     exact_mcnemar,
     itt_summary,
     mcnemar_mde,
     mcnemar_power_n,
     power_first_report,
+    select_anchor_size,
+    stratified_bootstrap_kappa_ci,
+    subsampling_kappa_curve,
 )
 
 README_START_MARKER = "<!-- RESULTS:START -->"
 README_END_MARKER = "<!-- RESULTS:END -->"
+SUBSAMPLE_SIZES = (30, 60, 90, 150, 225, 300)
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -38,19 +46,78 @@ def _itt_correct_flags(records: list[dict[str, Any]]) -> list[bool]:
     ]
 
 
-def _itt_preds(records: list[dict[str, Any]]) -> list[bool]:
-    return [
-        bool(r["pred"])
-        if (r["status"] == "valid" and r["pred"] is not None)
-        else (not bool(r["gold"]))
-        for r in records
-    ]
+def _validate_runs_against_manifest(
+    loaded: dict[str, list[dict[str, Any]]],
+    manifest: dict[str, Any],
+) -> tuple[str, str]:
+    """Enforce manifest ID/metadata integrity, model identity, and distinct A/A run identity."""
+    test_spec = manifest["splits"]["test"]
+    expected_ids = sorted(str(i) for i in test_spec["ids"])
+    expected_meta_hash = test_spec.get("case_metadata_sha256")
+
+    for name, rows in loaded.items():
+        ids = [str(r["id"]) for r in rows]
+        if len(ids) != test_spec["n"] or ids != expected_ids:
+            raise ValueError(
+                f"Run '{name}' IDs do not match frozen manifest test split "
+                f"(expected {test_spec['n']} official IDs, got {len(ids)})."
+            )
+        if expected_meta_hash is not None:
+            actual_meta_hash = sha256_case_metadata(rows)
+            if actual_meta_hash != expected_meta_hash:
+                raise ValueError(
+                    f"Run '{name}' case metadata/gold hash mismatch vs manifest: "
+                    f"expected {expected_meta_hash}, got {actual_meta_hash}."
+                )
+
+    # Validate model identity & anti-self-judging
+    def single_field(name: str, field: str) -> str:
+        vals = {str(r.get(field, "")) for r in loaded[name]}
+        if len(vals) != 1 or "" in vals:
+            raise ValueError(
+                f"Run '{name}' must have a single non-empty '{field}', got {sorted(vals)}."
+            )
+        return next(iter(vals))
+
+    lex_model = single_field("lexical_baseline", "model")
+    if lex_model != "lexical-novelty-baseline":
+        raise ValueError(f"Unexpected lexical_baseline model: {lex_model!r}")
+
+    cheap_m1 = single_field("cheap_run1", "model")
+    cheap_m2 = single_field("cheap_run2", "model")
+    if cheap_m1 != cheap_m2:
+        raise ValueError(f"cheap_run1 ({cheap_m1}) and cheap_run2 ({cheap_m2}) models differ.")
+
+    strong_m1 = single_field("strong_run1", "model")
+    strong_m2 = single_field("strong_run2", "model")
+    if strong_m1 != strong_m2:
+        raise ValueError(f"strong_run1 ({strong_m1}) and strong_run2 ({strong_m2}) models differ.")
+
+    if cheap_m1 == strong_m1:
+        raise ValueError(f"cheap and strong judges cannot share the same model ID: {cheap_m1}")
+
+    generators = {str(r["generator_model"]) for r in loaded["cheap_run1"]}
+    assert_no_self_judging(cheap_m1, generators)
+    assert_no_self_judging(strong_m1, generators)
+
+    # Enforce distinct eval_id between A/A repeats so run1 cannot be copied as run2
+    cheap_e1 = single_field("cheap_run1", "eval_id")
+    cheap_e2 = single_field("cheap_run2", "eval_id")
+    if cheap_e1 == cheap_e2:
+        raise ValueError(f"cheap_run1 and cheap_run2 share identical eval_id ({cheap_e1}).")
+
+    strong_e1 = single_field("strong_run1", "eval_id")
+    strong_e2 = single_field("strong_run2", "eval_id")
+    if strong_e1 == strong_e2:
+        raise ValueError(f"strong_run1 and strong_run2 share identical eval_id ({strong_e1}).")
+
+    return cheap_m1, strong_m1
 
 
 def build_results(repo_root: Path) -> dict[str, Any]:
     """Compute all metrics from frozen sanitized runs in artifacts/runs/ (100% offline)."""
     runs_dir = repo_root / "artifacts" / "runs"
-    manifest = json.loads((repo_root / "manifests" / "dataset_manifest.json").read_text("utf-8"))
+    manifest = load_manifest(repo_root)
 
     run_files = {
         "lexical_baseline": runs_dir / "test_lexical_baseline.jsonl",
@@ -63,18 +130,13 @@ def build_results(repo_root: Path) -> dict[str, Any]:
     if missing:
         raise FileNotFoundError(f"Missing sanitized run files in {runs_dir}: {missing}")
 
-    loaded = {k: sorted(_load_jsonl(p), key=lambda r: r["id"]) for k, p in run_files.items()}
-    ref_ids = [r["id"] for r in loaded["cheap_run1"]]
-    for name, rows in loaded.items():
-        if [r["id"] for r in rows] != ref_ids:
-            raise ValueError(f"ID alignment mismatch in {name} vs cheap_run1.")
+    loaded = {k: sorted(_load_jsonl(p), key=lambda r: str(r["id"])) for k, p in run_files.items()}
+    cheap_model, strong_model = _validate_runs_against_manifest(loaded, manifest)
 
-    gold = [bool(r["gold"]) for r in loaded["cheap_run1"]]
+    n_test = len(loaded["cheap_run1"])
+    gold_labels = encode_gold_labels(loaded["cheap_run1"])
     strata = [str(r["task_type"]) for r in loaded["cheap_run1"]]
-    n_test = len(ref_ids)
-
-    cheap_model = loaded["cheap_run1"][0]["model"]
-    strong_model = loaded["strong_run1"][0]["model"]
+    task_names = sorted(set(strata))
 
     summaries = {k: itt_summary(rows) for k, rows in loaded.items()}
 
@@ -82,12 +144,12 @@ def build_results(repo_root: Path) -> dict[str, Any]:
     by_task: dict[str, dict[str, Any]] = {}
     for arm_name in ("lexical_baseline", "cheap_run1", "strong_run1"):
         arm_by_task: dict[str, Any] = {}
-        for tt in sorted(set(strata)):
+        for tt in task_names:
             sub = [r for r in loaded[arm_name] if r["task_type"] == tt]
             arm_by_task[tt] = itt_summary(sub)
         by_task[arm_name] = arm_by_task
 
-    # Paired comparisons (ITT correctness)
+    # Paired comparisons (overall ITT correctness)
     paired_strong_vs_cheap = exact_mcnemar(
         _itt_correct_flags(loaded["cheap_run1"]),
         _itt_correct_flags(loaded["strong_run1"]),
@@ -101,37 +163,67 @@ def build_results(repo_root: Path) -> dict[str, Any]:
         _itt_correct_flags(loaded["strong_run1"]),
     )
 
-    # A/A reliability for both judges
-    aa_cheap = aa_reliability(
-        [r["pred"] for r in loaded["cheap_run1"]],
-        [r["pred"] for r in loaded["cheap_run2"]],
-        _itt_correct_flags(loaded["cheap_run1"]),
-        _itt_correct_flags(loaded["cheap_run2"]),
-    )
-    aa_strong = aa_reliability(
-        [r["pred"] for r in loaded["strong_run1"]],
-        [r["pred"] for r in loaded["strong_run2"]],
-        _itt_correct_flags(loaded["strong_run1"]),
-        _itt_correct_flags(loaded["strong_run2"]),
-    )
+    # Paired comparisons stratified within each RAGTruth task type
+    paired_by_task: dict[str, dict[str, Any]] = {}
+    for tt in task_names:
+        sub_lex = [r for r in loaded["lexical_baseline"] if r["task_type"] == tt]
+        sub_ch = [r for r in loaded["cheap_run1"] if r["task_type"] == tt]
+        sub_st = [r for r in loaded["strong_run1"] if r["task_type"] == tt]
+        paired_by_task[tt] = {
+            "strong_vs_cheap": exact_mcnemar(
+                _itt_correct_flags(sub_ch), _itt_correct_flags(sub_st)
+            ),
+            "cheap_vs_lexical": exact_mcnemar(
+                _itt_correct_flags(sub_lex), _itt_correct_flags(sub_ch)
+            ),
+            "strong_vs_lexical": exact_mcnemar(
+                _itt_correct_flags(sub_lex), _itt_correct_flags(sub_st)
+            ),
+        }
 
-    # Hero analysis: Cohen's kappa bootstrap CI width vs human-anchor size n
-    sample_sizes = tuple(s for s in (30, 60, 100, 150, 300, n_test) if s <= n_test)
-    kappa_curve_cheap = bootstrap_kappa_curve(
-        gold, _itt_preds(loaded["cheap_run1"]), sample_sizes=sample_sizes, strata=strata
+    decision = evaluate_promotion_decision(paired_strong_vs_cheap, min_delta=0.03, alpha=0.05)
+
+    # A/A diagnostics for both judges
+    aa_cheap = aa_reliability(loaded["cheap_run1"], loaded["cheap_run2"])
+    aa_strong = aa_reliability(loaded["strong_run1"], loaded["strong_run2"])
+
+    # Primary endpoint 1: paired stratified subsampling WITHOUT replacement + separate N=450 bootstrap CI
+    sample_sizes = tuple(s for s in SUBSAMPLE_SIZES if s < n_test)
+    kappa_curve_cheap = subsampling_kappa_curve(
+        gold_labels,
+        encode_itt_pred_labels(loaded["cheap_run1"]),
+        sample_sizes=sample_sizes,
+        strata=strata,
     )
-    kappa_curve_strong = bootstrap_kappa_curve(
-        gold, _itt_preds(loaded["strong_run1"]), sample_sizes=sample_sizes, strata=strata
+    kappa_curve_strong = subsampling_kappa_curve(
+        gold_labels,
+        encode_itt_pred_labels(loaded["strong_run1"]),
+        sample_sizes=sample_sizes,
+        strata=strata,
     )
+    anchor_selection = {
+        "criterion": "smallest evaluated n with P(|kappa_n - kappa_full| >= 0.15) <= 0.05",
+        "cheap_judge_min_n": select_anchor_size(kappa_curve_cheap, max_prob_abs_error_015=0.05),
+        "strong_judge_min_n": select_anchor_size(kappa_curve_strong, max_prob_abs_error_015=0.05),
+    }
+
+    kappa_boot_full = {
+        "cheap_judge": stratified_bootstrap_kappa_ci(
+            gold_labels, encode_itt_pred_labels(loaded["cheap_run1"]), strata=strata
+        ),
+        "strong_judge": stratified_bootstrap_kappa_ci(
+            gold_labels, encode_itt_pred_labels(loaded["strong_run1"]), strata=strata
+        ),
+    }
 
     # Cost ratio (strong / cheap per ITT-correct case)
     c_cheap = summaries["cheap_run1"]["cost_per_itt_correct_usd"]
     c_strong = summaries["strong_run1"]["cost_per_itt_correct_usd"]
     cost_ratio = round(c_strong / c_cheap, 2) if (c_cheap and c_strong) else None
 
-    # Power-first online experiment sizing report
+    # Power-first online experiment sizing report (resilient to boundary rates)
     online_power = power_first_report(
-        baseline_rate=summaries["strong_run1"]["itt_accuracy"],
+        baseline_rate=summaries["strong_run1"]["itt_accuracy_exact"],
         target_delta=0.05,
         daily_traffic_scenarios=(5, 25, 100, 500),
         arms={
@@ -149,16 +241,19 @@ def build_results(repo_root: Path) -> dict[str, Any]:
         observed_n_per_arm=None,
     )
 
-    # Offline McNemar power sensitivity at N=n_test
+    # Exact binomial McNemar offline power sensitivity at N=n_test
+    mde_015 = mcnemar_mde(n_test, 0.15)
+    mde_020 = mcnemar_mde(n_test, 0.20)
+    obs_pdisc = paired_strong_vs_cheap["discordant_rate"]
+    mde_obs = mcnemar_mde(n_test, obs_pdisc) if obs_pdisc > 0 else None
     offline_power = {
+        "method": "exact_two_sided_binomial_mcnemar_enumeration",
         "n_test": n_test,
-        "mde_at_pdisc_015_pp": round(mcnemar_mde(n_test, 0.15) * 100.0, 2),
-        "mde_at_pdisc_020_pp": round(mcnemar_mde(n_test, 0.20) * 100.0, 2),
-        "mde_at_observed_pdisc_pp": (
-            round(mcnemar_mde(n_test, paired_strong_vs_cheap["discordant_rate"]) * 100.0, 2)
-            if paired_strong_vs_cheap["discordant_rate"] > 0
-            else None
-        ),
+        "alpha": 0.05,
+        "target_power": 0.80,
+        "mde_at_pdisc_015_pp": round(mde_015 * 100.0, 2) if mde_015 is not None else None,
+        "mde_at_pdisc_020_pp": round(mde_020 * 100.0, 2) if mde_020 is not None else None,
+        "mde_at_observed_pdisc_pp": round(mde_obs * 100.0, 2) if mde_obs is not None else None,
         "required_n_for_5pp_at_pdisc_020": mcnemar_power_n(0.05, 0.20),
     }
 
@@ -174,11 +269,16 @@ def build_results(repo_root: Path) -> dict[str, Any]:
             "test_n": n_test,
             "test_unique_sources": manifest["splits"]["test"]["unique_sources"],
             "test_sha256": manifest["splits"]["test"]["sha256"],
+            "test_case_metadata_sha256": manifest["splits"]["test"].get("case_metadata_sha256"),
             "test_hallucinated_rate": manifest["splits"]["test"]["hallucinated_rate"],
         },
         "models": {
             "cheap_judge": cheap_model,
             "strong_judge": strong_model,
+            "run_eval_ids": {
+                k: loaded[k][0].get("eval_id")
+                for k in ("cheap_run1", "cheap_run2", "strong_run1", "strong_run2")
+            },
         },
         "dev_lexical_tuning": dev_lexical,
         "summaries": summaries,
@@ -188,15 +288,19 @@ def build_results(repo_root: Path) -> dict[str, Any]:
             "cheap_vs_lexical": paired_cheap_vs_lexical,
             "strong_vs_lexical": paired_strong_vs_lexical,
         },
+        "paired_comparisons_by_task": paired_by_task,
+        "promotion_decision": decision,
         "cost_ratio_strong_over_cheap": cost_ratio,
         "aa_reliability": {
             "cheap_judge": aa_cheap,
             "strong_judge": aa_strong,
         },
-        "kappa_sample_size_curve": {
+        "kappa_subsampling_curve": {
             "cheap_judge": kappa_curve_cheap,
             "strong_judge": kappa_curve_strong,
+            "anchor_selection": anchor_selection,
         },
+        "kappa_full_bootstrap_ci": kappa_boot_full,
         "offline_power": offline_power,
         "online_power_first_report": online_power,
     }
@@ -222,45 +326,82 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
         }
     )
 
-    # Figure 1: Hero figure — Cohen's kappa 95% bootstrap CI width vs human-anchor size n
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4), dpi=180)
+    # Figure 1: Paired stratified subsampling without replacement + N=450 bootstrap CI
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.0, 4.6), dpi=180)
     curves = [
-        ("cheap_judge", "GLM-4.7-flash (cheap)", "#1f77b4", -2.5),
-        ("strong_judge", "Claude Haiku 4.5 (strong)", "#d95f02", +2.5),
+        ("cheap_judge", "GLM-4.7-flash (cheap)", "#1f77b4", -4.0),
+        ("strong_judge", "Claude Haiku 4.5 (strong)", "#d95f02", +4.0),
     ]
+    n_test = results["dataset"]["test_n"]
     for key, label, color, offset in curves:
-        pts = results["kappa_sample_size_curve"][key]
+        pts = [
+            p
+            for p in results["kappa_subsampling_curve"][key]
+            if p["subsampling_median"] is not None
+        ]
         ns = [p["n"] + offset for p in pts]
-        meds = [p["bootstrap_median"] for p in pts]
-        lo = [p["bootstrap_median"] - p["ci95_low"] for p in pts]
-        hi = [p["ci95_high"] - p["bootstrap_median"] for p in pts]
-        widths = [p["ci95_width"] for p in pts]
+        meds = [p["subsampling_median"] for p in pts]
+        lo = [p["subsampling_median"] - p["interval95_low"] for p in pts]
+        hi = [p["interval95_high"] - p["subsampling_median"] for p in pts]
         ax1.errorbar(
-            ns, meds, yerr=[lo, hi], fmt="o-", capsize=4, color=color, linewidth=1.8, label=label
+            ns,
+            meds,
+            yerr=[lo, hi],
+            fmt="o-",
+            capsize=4,
+            color=color,
+            linewidth=1.8,
+            label=f"{label} (subsampling)",
         )
-        ax2.plot([p["n"] for p in pts], widths, "s-", color=color, linewidth=2.0, label=label)
+        # Plot separate N=450 superpopulation bootstrap CI at x = n_test
+        boot = results["kappa_full_bootstrap_ci"][key]
+        if boot["point_estimate_kappa"] is not None and boot["ci95_low"] is not None:
+            ax1.errorbar(
+                [n_test + offset],
+                [boot["point_estimate_kappa"]],
+                yerr=[
+                    [boot["point_estimate_kappa"] - boot["ci95_low"]],
+                    [boot["ci95_high"] - boot["point_estimate_kappa"]],
+                ],
+                fmt="D",
+                markersize=7,
+                capsize=4,
+                color=color,
+                markerfacecolor="white",
+                markeredgewidth=1.8,
+                label=f"{label} (N={n_test} bootstrap 95% CI)",
+            )
 
-    ax1.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9, label="Chance (κ = 0)")
-    ax1.set_title("Judge κ estimate & 95% bootstrap CI vs. human anchor size")
-    ax1.set_xlabel("Human-labeled anchor size (n)")
-    ax1.set_ylabel("Cohen's κ (ITT)")
+        probs = [
+            (p["prob_abs_error_ge_015"] * 100.0) if p["prob_abs_error_ge_015"] is not None else 0.0
+            for p in pts
+        ]
+        ax2.plot([p["n"] for p in pts], probs, "s-", color=color, linewidth=2.0, label=label)
+
+    ax1.axhline(0.0, color="#666666", linestyle="--", linewidth=0.9)
+    ax1.axvline(360, color="#cccccc", linestyle=":", linewidth=1.0)
+    ax1.set_title("Subsampling 95% interval (without replacement) & full-N bootstrap CI")
+    ax1.set_xlabel("Distinct human-labeled cases (n)")
+    ax1.set_ylabel("3-category ITT Cohen's κ")
+    ax1.set_xticks([30, 60, 90, 150, 225, 300, n_test])
     ax1.set_ylim(-0.1, 1.0)
-    ax1.legend(frameon=False, fontsize=8.5, loc="lower right")
+    ax1.legend(frameon=False, fontsize=7.8, loc="lower right")
 
-    ax2.axhline(0.20, color="#555555", linestyle=":", linewidth=1.1, label="CI width = 0.20")
-    ax2.set_title("95% CI width shrinks with n (why n = 30 is too noisy)")
-    ax2.set_xlabel("Human-labeled anchor size (n)")
-    ax2.set_ylabel("95% CI width (κ units)")
-    ax2.set_ylim(0.0, 0.85)
-    ax2.legend(frameon=False, fontsize=8.5)
+    ax2.axhline(5.0, color="#b2182b", linestyle="--", linewidth=1.2, label="5% risk threshold")
+    ax2.set_title("Risk of misestimating full-sample κ by ≥ 0.15")
+    ax2.set_xlabel("Distinct human-labeled cases (n)")
+    ax2.set_ylabel("P(|κ_n − κ_full| ≥ 0.15) (%)")
+    ax2.set_xticks([30, 60, 90, 150, 225, 300])
+    ax2.set_ylim(-2.0, 65.0)
+    ax2.legend(frameon=False, fontsize=8.5, loc="upper right")
 
     fig.tight_layout()
     fig1_path = art_dir / "fig1_kappa_sample_size.png"
     fig.savefig(fig1_path, bbox_inches="tight")
     plt.close(fig)
 
-    # Figure 2: Judge accuracy (ITT) by task type + Cost vs Accuracy summary
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4), dpi=180)
+    # Figure 2: Judge accuracy (ITT) by task type + Cost vs Accuracy frontier
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.0, 4.6), dpi=180)
     tasks = ["Data2txt", "QA", "Summary"]
     x = list(range(len(tasks)))
     w = 0.25
@@ -299,20 +440,27 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
         )
     ax1.set_xticks(x)
     ax1.set_xticklabels(tasks)
-    ax1.set_ylim(0, 105)
+    ax1.set_ylim(0, 108)
     ax1.set_ylabel("ITT accuracy (%) with 95% Wilson CI")
     ax1.set_title("Hallucination-judge accuracy across RAGTruth task types")
     ax1.legend(frameon=False, fontsize=8.5, loc="lower right")
 
-    # Right panel: Cost per 1,000 ITT-correct verdicts vs Overall ITT accuracy
+    # Right panel: preserve unavailable cost (never coerce None to $0)
     arm_points = [
         ("lexical_baseline", "Lexical\n($0)", "#888888"),
         ("cheap_run1", "GLM-4.7-flash", "#1f77b4"),
         ("strong_run1", "Claude Haiku 4.5", "#d95f02"),
     ]
+    plotted_costs: list[float] = []
+    missing_cost_labels: list[str] = []
     for arm_key, label, color in arm_points:
         s = results["summaries"][arm_key]
-        cost_1k = (s["cost_per_itt_correct_usd"] or 0.0) * 1000.0
+        raw_cost = s["cost_per_itt_correct_usd"]
+        if raw_cost is None:
+            missing_cost_labels.append(label.replace("\n", " "))
+            continue
+        cost_1k = raw_cost * 1000.0
+        plotted_costs.append(cost_1k)
         acc = s["itt_accuracy"] * 100.0
         lo = (s["itt_accuracy"] - s["itt_accuracy_ci95"][0]) * 100.0
         hi = (s["itt_accuracy_ci95"][1] - s["itt_accuracy"]) * 100.0
@@ -330,18 +478,24 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
             f"{label}\n({acc:.1f}%, ${cost_1k:.2f}/1k)",
             (cost_1k, acc),
             textcoords="offset points",
-            xytext=(8, -4),
+            xytext=(8, -6),
             fontsize=8.5,
+        )
+    if missing_cost_labels:
+        ax2.text(
+            0.03,
+            0.05,
+            f"Cost unavailable (omitted): {', '.join(missing_cost_labels)}",
+            transform=ax2.transAxes,
+            fontsize=8.5,
+            color="#b2182b",
         )
     ax2.set_xlabel("Cost per 1,000 ITT-correct verdicts (USD)")
     ax2.set_ylabel("Overall ITT accuracy (%)")
-    ax2.set_title("Quality vs. cost frontier (N = 450 source-disjoint cases)")
+    ax2.set_title(f"Quality vs. cost frontier (N = {n_test} source-disjoint cases)")
     ax2.set_ylim(45, 95)
-    max_x = max(
-        (results["summaries"][k]["cost_per_itt_correct_usd"] or 0.0) * 1000.0
-        for k in ("cheap_run1", "strong_run1")
-    )
-    ax2.set_xlim(-0.15, max_x * 1.45)
+    max_x = max(plotted_costs) if plotted_costs else 1.0
+    ax2.set_xlim(-0.15, max(1.0, max_x * 1.48))
 
     fig.tight_layout()
     fig2_path = art_dir / "fig2_judge_comparison.png"
@@ -350,64 +504,109 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
     return [fig1_path, fig2_path]
 
 
+def _fmt_opt(val: float | None, fmt: str = ".3f") -> str:
+    return "n/a" if val is None else format(val, fmt)
+
+
 def render_results_markdown(results: dict[str, Any]) -> str:
     """Render deterministic Markdown summary tables from artifacts/results.json."""
     s_lex = results["summaries"]["lexical_baseline"]
     s_ch = results["summaries"]["cheap_run1"]
     s_st = results["summaries"]["strong_run1"]
     p_sc = results["paired_comparisons"]["strong_vs_cheap"]
+    p_cl = results["paired_comparisons"]["cheap_vs_lexical"]
+    p_sl = results["paired_comparisons"]["strong_vs_lexical"]
+    dec = results["promotion_decision"]
     aa_ch = results["aa_reliability"]["cheap_judge"]
     aa_st = results["aa_reliability"]["strong_judge"]
-    kc_ch = {p["n"]: p for p in results["kappa_sample_size_curve"]["cheap_judge"]}
-    kc_st = {p["n"]: p for p in results["kappa_sample_size_curve"]["strong_judge"]}
+    kc_ch = {p["n"]: p for p in results["kappa_subsampling_curve"]["cheap_judge"]}
+    kc_st = {p["n"]: p for p in results["kappa_subsampling_curve"]["strong_judge"]}
+    boot_ch = results["kappa_full_bootstrap_ci"]["cheap_judge"]
+    boot_st = results["kappa_full_bootstrap_ci"]["strong_judge"]
     pwr = results["online_power_first_report"]["power"]
 
-    def fmt_ci(ci: list[float]) -> str:
-        return f"[{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]"
+    def fmt_ci(ci: list[float] | None) -> str:
+        return "n/a" if ci is None else f"[{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]"
+
+    def fmt_pct(v: float | None) -> str:
+        return "n/a" if v is None else f"{v * 100:.1f}%"
 
     def fmt_cost(c: float | None) -> str:
         return "n/a" if c is None else f"${c * 1000.0:.3f}"
 
     lines = [
-        "### Main Benchmark Results (`N = 450` source-disjoint RAGTruth test cases)",
+        f"### Main Benchmark Results (`N = {results['dataset']['test_n']}` source-disjoint RAGTruth test cases)",
         "",
-        "| System | Valid JSON | ITT Accuracy (95% Wilson CI) | Complete-Case Acc | ITT κ | Cost / 1k ITT-correct |",
+        "| System | Valid JSON | ITT Accuracy (95% Wilson CI) | Complete-Case Acc | 3-Class ITT κ | Complete-Case κ | Cost / 1k ITT-correct |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+        f"| Lexical baseline (zero-LLM) | {s_lex['valid_rate'] * 100:.1f}% | {s_lex['itt_accuracy'] * 100:.1f}% {fmt_ci(s_lex['itt_accuracy_ci95'])} | {fmt_pct(s_lex['complete_case_accuracy'])} | {_fmt_opt(s_lex['kappa_itt'])} | {_fmt_opt(s_lex['kappa_complete_case'])} | $0.000 |",
+        f"| `zai.glm-4.7-flash` (run 1) | {s_ch['valid_rate'] * 100:.1f}% | {s_ch['itt_accuracy'] * 100:.1f}% {fmt_ci(s_ch['itt_accuracy_ci95'])} | {fmt_pct(s_ch['complete_case_accuracy'])} | {_fmt_opt(s_ch['kappa_itt'])} | {_fmt_opt(s_ch['kappa_complete_case'])} | {fmt_cost(s_ch['cost_per_itt_correct_usd'])} |",
+        f"| `claude-haiku-4-5` (run 1) | {s_st['valid_rate'] * 100:.1f}% | {s_st['itt_accuracy'] * 100:.1f}% {fmt_ci(s_st['itt_accuracy_ci95'])} | {fmt_pct(s_st['complete_case_accuracy'])} | {_fmt_opt(s_st['kappa_itt'])} | {_fmt_opt(s_st['kappa_complete_case'])} | {fmt_cost(s_st['cost_per_itt_correct_usd'])} |",
+        "",
+        "### Paired Comparisons (Exact Two-Sided McNemar & Newcombe Method 10 95% CI)",
+        "",
+        "| Comparison (B vs A) | b (only B) | c (only A) | Δ ITT (pp) | Newcombe 95% CI (pp) | Exact p-value |",
         "|---|---:|---:|---:|---:|---:|",
-        f"| Lexical baseline (zero-LLM) | {s_lex['valid_rate'] * 100:.1f}% | {s_lex['itt_accuracy'] * 100:.1f}% {fmt_ci(s_lex['itt_accuracy_ci95'])} | {s_lex['complete_case_accuracy'] * 100:.1f}% | {s_lex['kappa_itt']:.3f} | $0.000 |",
-        f"| `zai.glm-4.7-flash` (run 1) | {s_ch['valid_rate'] * 100:.1f}% | {s_ch['itt_accuracy'] * 100:.1f}% {fmt_ci(s_ch['itt_accuracy_ci95'])} | {s_ch['complete_case_accuracy'] * 100:.1f}% | {s_ch['kappa_itt']:.3f} | {fmt_cost(s_ch['cost_per_itt_correct_usd'])} |",
-        f"| `claude-haiku-4-5` (run 1) | {s_st['valid_rate'] * 100:.1f}% | {s_st['itt_accuracy'] * 100:.1f}% {fmt_ci(s_st['itt_accuracy_ci95'])} | {s_st['complete_case_accuracy'] * 100:.1f}% | {s_st['kappa_itt']:.3f} | {fmt_cost(s_st['cost_per_itt_correct_usd'])} |",
-        "",
-        "### Paired Comparison & A/A Noise Calibration",
-        "",
-        f"- **Haiku 4.5 vs. GLM-4.7-flash (paired ITT McNemar):** Δ = **{p_sc['delta_pp']:+.2f} pp** (95% CI [{p_sc['delta_ci95_pp'][0]:+.2f}, {p_sc['delta_ci95_pp'][1]:+.2f}] pp), discordant pairs `b = {p_sc['b_only_second_correct']}` / `c = {p_sc['c_only_first_correct']}`, exact two-sided **$p = {p_sc['p_value_exact']:.4f}$**.",
-        f"- **Cost ratio (Haiku 4.5 / GLM-4.7-flash per ITT-correct verdict):** **{results['cost_ratio_strong_over_cheap']}×**.",
-        f"- **GLM-4.7-flash A/A repeat (`run1` vs. `run2`):** prediction flip rate **{aa_ch['prediction_flip_rate'] * 100:.2f}%**, test-retest $\\kappa = {aa_ch['test_retest_kappa']:.3f}$, analytical 95% null bound on $|\\Delta|$ = **±{aa_ch['analytical_null_p95_delta_pp']:.2f} pp** (exact drift $p = {aa_ch['drift_p_value_exact']:.4f}$).",
-        f"- **Haiku 4.5 A/A repeat (`run1` vs. `run2`):** prediction flip rate **{aa_st['prediction_flip_rate'] * 100:.2f}%**, test-retest $\\kappa = {aa_st['test_retest_kappa']:.3f}$, analytical 95% null bound on $|\\Delta|$ = **±{aa_st['analytical_null_p95_delta_pp']:.2f} pp** (exact drift $p = {aa_st['drift_p_value_exact']:.4f}$).",
-        "",
-        "### How Many Human Labels Before You Can Trust an LLM Judge? (Stratified Bootstrap κ)",
-        "",
-        "| Human anchor `n` | GLM-4.7-flash κ 95% CI (width) | Haiku 4.5 κ 95% CI (width) | P(\\|err\\| ≥ 0.15) Haiku |",
-        "|---:|---:|---:|---:|",
+        f"| Haiku 4.5 vs. GLM-4.7-flash (overall) | {p_sc['b_only_second_correct']} | {p_sc['c_only_first_correct']} | {p_sc['delta_pp']:+.2f} | [{p_sc['delta_ci95_pp'][0]:+.2f}, {p_sc['delta_ci95_pp'][1]:+.2f}] | {p_sc['p_value_exact']:.4f} |",
+        f"| GLM-4.7-flash vs. Lexical (overall) | {p_cl['b_only_second_correct']} | {p_cl['c_only_first_correct']} | {p_cl['delta_pp']:+.2f} | [{p_cl['delta_ci95_pp'][0]:+.2f}, {p_cl['delta_ci95_pp'][1]:+.2f}] | {p_cl['p_value_exact']:.4f} |",
+        f"| Haiku 4.5 vs. Lexical (overall) | {p_sl['b_only_second_correct']} | {p_sl['c_only_first_correct']} | {p_sl['delta_pp']:+.2f} | [{p_sl['delta_ci95_pp'][0]:+.2f}, {p_sl['delta_ci95_pp'][1]:+.2f}] | {p_sl['p_value_exact']:.4f} |",
     ]
+    for tt, comps in sorted(results["paired_comparisons_by_task"].items()):
+        for label, key in (
+            (f"Haiku 4.5 vs. GLM ({tt}, n=150)", "strong_vs_cheap"),
+            (f"GLM vs. Lexical ({tt}, n=150)", "cheap_vs_lexical"),
+            (f"Haiku 4.5 vs. Lexical ({tt}, n=150)", "strong_vs_lexical"),
+        ):
+            pc = comps[key]
+            lines.append(
+                f"| {label} | {pc['b_only_second_correct']} | {pc['c_only_first_correct']} | {pc['delta_pp']:+.2f} | [{pc['delta_ci95_pp'][0]:+.2f}, {pc['delta_ci95_pp'][1]:+.2f}] | {pc['p_value_exact']:.4f} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            f"- **Pre-registered promotion decision (`{dec['rule']}`):** **`{dec['verdict']}`** (unrounded Δ = `{dec['delta_strong_minus_cheap_exact'] * 100:+.2f} pp`, exact `p = {dec['p_value_exact_unrounded']:.6f}`).",
+            f"- **Cost ratio (Haiku 4.5 / GLM-4.7-flash per ITT-correct verdict):** **{results['cost_ratio_strong_over_cheap'] if results['cost_ratio_strong_over_cheap'] is not None else 'n/a'}×**.",
+            "",
+            "### A/A Stochastic Diagnostics (`run1` vs. `run2` at `temperature = 0.0`)",
+            "",
+            f"- **GLM-4.7-flash:** flip rate **{aa_ch['prediction_flip_rate'] * 100:.2f}%** ({aa_ch['prediction_flip_count']}/{aa_ch['n']}, 95% Clopper-Pearson CI [{aa_ch['prediction_flip_rate_ci95'][0] * 100:.2f}%, {aa_ch['prediction_flip_rate_ci95'][1] * 100:.2f}%], one-sided 95% upper bound {aa_ch['prediction_flip_rate_upper95_onesided'] * 100:.2f}%), test-retest ITT κ = **{_fmt_opt(aa_ch['test_retest_kappa_itt'])}**, accuracy drift **{aa_ch['accuracy_drift_pp']:+.2f} pp** (exact drift p = {aa_ch['drift_p_value_exact']:.4f}).",
+            f"- **Haiku 4.5:** flip rate **{aa_st['prediction_flip_rate'] * 100:.2f}%** ({aa_st['prediction_flip_count']}/{aa_st['n']}, 95% Clopper-Pearson CI [{aa_st['prediction_flip_rate_ci95'][0] * 100:.2f}%, {aa_st['prediction_flip_rate_ci95'][1] * 100:.2f}%], one-sided 95% upper bound {aa_st['prediction_flip_rate_upper95_onesided'] * 100:.2f}%), test-retest ITT κ = **{_fmt_opt(aa_st['test_retest_kappa_itt'])}**, accuracy drift **{aa_st['accuracy_drift_pp']:+.2f} pp** (exact drift p = {aa_st['drift_p_value_exact']:.4f}).",
+            "",
+            "### How Many Human Labels Before You Can Trust an LLM Judge? (Paired Stratified Subsampling Without Replacement)",
+            "",
+            "| Distinct human labels `n` | GLM-4.7-flash 95% subsampling interval (width) | Haiku 4.5 95% subsampling interval (width) | P(\\|κ_n − κ_full\\| ≥ 0.15) GLM | P(\\|κ_n − κ_full\\| ≥ 0.15) Haiku |",
+            "|---:|---:|---:|---:|---:|",
+        ]
+    )
     for n in sorted(kc_st.keys()):
         pc = kc_ch[n]
         ps = kc_st[n]
         lines.append(
-            f"| {n} | [{pc['ci95_low']:.2f}, {pc['ci95_high']:.2f}] (**{pc['ci95_width']:.2f}**) | [{ps['ci95_low']:.2f}, {ps['ci95_high']:.2f}] (**{ps['ci95_width']:.2f}**) | {ps['prob_abs_error_ge_015'] * 100:.1f}% |"
+            f"| {n} | [{_fmt_opt(pc['interval95_low'], '.2f')}, {_fmt_opt(pc['interval95_high'], '.2f')}] (**{_fmt_opt(pc['interval95_width'], '.2f')}**) | [{_fmt_opt(ps['interval95_low'], '.2f')}, {_fmt_opt(ps['interval95_high'], '.2f')}] (**{_fmt_opt(ps['interval95_width'], '.2f')}**) | {fmt_pct(pc['prob_abs_error_ge_015'])} | {fmt_pct(ps['prob_abs_error_ge_015'])} |"
         )
+    anc = results["kappa_subsampling_curve"]["anchor_selection"]
     lines.extend(
         [
             "",
+            f"- **Pre-fixed anchor-size criterion (`P(|κ_n − κ_full| ≥ 0.15) ≤ 5%`):** GLM-4.7-flash reaches criterion at **`n = {anc['cheap_judge_min_n']}`**; Haiku 4.5 reaches criterion at **`n = {anc['strong_judge_min_n']}`** (at `n = 450`, without-replacement error against `κ_full` is 0 by definition).",
+            f"- **Superpopulation inference (`N = 450` stratified bootstrap 95% CI with replacement):** GLM-4.7-flash κ = **{_fmt_opt(boot_ch['point_estimate_kappa'])}** ([{_fmt_opt(boot_ch['ci95_low'], '.3f')}, {_fmt_opt(boot_ch['ci95_high'], '.3f')}], width {_fmt_opt(boot_ch['ci95_width'], '.3f')}); Haiku 4.5 κ = **{_fmt_opt(boot_st['point_estimate_kappa'])}** ([{_fmt_opt(boot_st['ci95_low'], '.3f')}, {_fmt_opt(boot_st['ci95_high'], '.3f')}], width {_fmt_opt(boot_st['ci95_width'], '.3f')}).",
+            "",
             "### Online Experiment Sizing (`power`-first report, `blocks_release = false`)",
             "",
+        ]
+    )
+    if pwr["status"] == "available":
+        lines.append(
             f"Detecting a **5 pp** shift from Haiku 4.5's baseline ({pwr['baseline_rate'] * 100:.1f}%) at α = 0.05 and 80% power requires **{pwr['required_n_per_arm']:,} traces/arm** (**{pwr['required_n_total']:,} total**): "
             + ", ".join(
                 f"{k.replace('_traces_per_day', '')} traces/day → **{v} days**"
                 for k, v in pwr["days_required_by_daily_traffic"].items()
             )
-            + ".",
-        ]
-    )
+            + "."
+        )
+    else:
+        lines.append(f"Online two-proportion sizing unavailable: {pwr['reason']}")
     return "\n".join(lines)
 
 
