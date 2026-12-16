@@ -207,6 +207,7 @@ def itt_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "itt_accuracy": round(itt_acc, 4),
         "itt_accuracy_exact": itt_acc,
         "itt_accuracy_ci95": [round(itt_ci[0], 4), round(itt_ci[1], 4)],
+        "itt_accuracy_ci95_exact": [itt_ci[0], itt_ci[1]],
         "complete_case_accuracy": _round_opt(cc_acc, 4),
         "complete_case_ci95": cc_ci,
         "selection_bias_gap_pp": (
@@ -220,7 +221,9 @@ def itt_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "confusion_complete_case": cm_cc,
         "cost_attribution_complete": cost_complete,
         "completions_without_price": missing_price,
+        "total_cost_usd_exact": total_cost if cost_complete else None,
         "total_cost_usd": round(total_cost, 6) if cost_complete else None,
+        "cost_per_itt_correct_usd_exact": cost_per_itt_correct,
         "cost_per_itt_correct_usd": (
             round(cost_per_itt_correct, 6) if cost_per_itt_correct is not None else None
         ),
@@ -729,9 +732,19 @@ def two_proportion_power_n_per_arm(
     delta: float,
     alpha: float = 0.05,
     power: float = 0.80,
+    *,
+    direction: str = "drop",
 ) -> int:
-    """Required sample size per arm for an unpaired online two-proportion z-test."""
-    p2 = p1 - delta
+    """Required sample size per arm for an unpaired online two-proportion z-test.
+
+    ``direction="drop"`` tests ``p2 = p1 - delta``; ``direction="gain"`` tests ``p2 = p1 + delta``.
+    """
+    if direction == "drop":
+        p2 = p1 - delta
+    elif direction == "gain":
+        p2 = p1 + delta
+    else:
+        raise ValueError(f"Unsupported direction {direction!r}; expected 'drop' or 'gain'.")
     if not (0.0 < p1 < 1.0 and 0.0 < p2 < 1.0 and delta > 0.0):
         raise ValueError("Invalid proportions or delta.")
     z_alpha = float(norm.ppf(1.0 - alpha / 2.0))
@@ -748,7 +761,7 @@ def power_first_report(
     *,
     baseline_rate: float,
     target_delta: float,
-    daily_traffic_scenarios: tuple[int, ...] = (5, 25, 100, 500),
+    daily_traffic_scenarios: tuple[int, ...] = (10, 50, 200, 1000),
     arms: dict[str, dict[str, Any]],
     observed_n_per_arm: int | None = None,
     alpha: float = 0.05,
@@ -756,11 +769,12 @@ def power_first_report(
 ) -> dict[str, Any]:
     """Build an online experiment sizing report where ``power`` strictly precedes ``arms``.
 
-    Gracefully returns ``status: "unavailable"`` instead of crashing if the observed
-    baseline rate makes ``baseline_rate - target_delta`` infeasible (e.g., 100% or <=5%).
+    Computes required sample size for both a ``-delta`` drop (primary conservative
+    regression guard when ``baseline_rate > 0.5``) and a ``+delta`` gain, returning
+    ``status: "unavailable"`` cleanly if the primary direction is infeasible.
     """
-    p2 = baseline_rate - target_delta
-    if not (0.0 < baseline_rate < 1.0 and 0.0 < p2 < 1.0 and target_delta > 0.0):
+    p2_drop = baseline_rate - target_delta
+    if not (0.0 < baseline_rate < 1.0 and 0.0 < p2_drop < 1.0 and target_delta > 0.0):
         return {
             "power": {
                 "status": "unavailable",
@@ -776,6 +790,8 @@ def power_first_report(
                 "target_power": target_power,
                 "required_n_per_arm": None,
                 "required_n_total": None,
+                "gain_required_n_per_arm": None,
+                "gain_required_n_total": None,
                 "observed_n_per_arm": observed_n_per_arm,
                 "days_required_by_daily_traffic": None,
             },
@@ -783,9 +799,18 @@ def power_first_report(
         }
 
     req_per_arm = two_proportion_power_n_per_arm(
-        baseline_rate, target_delta, alpha=alpha, power=target_power
+        baseline_rate, target_delta, alpha=alpha, power=target_power, direction="drop"
     )
     req_total = 2 * req_per_arm
+    p2_gain = baseline_rate + target_delta
+    gain_per_arm = (
+        two_proportion_power_n_per_arm(
+            baseline_rate, target_delta, alpha=alpha, power=target_power, direction="gain"
+        )
+        if 0.0 < p2_gain < 1.0
+        else None
+    )
+    gain_total = (2 * gain_per_arm) if gain_per_arm is not None else None
     is_powered = observed_n_per_arm is not None and observed_n_per_arm >= req_per_arm
     days_by_traffic = {
         f"{t}_traces_per_day": math.ceil(req_total / t) for t in daily_traffic_scenarios
@@ -793,6 +818,7 @@ def power_first_report(
     return {
         "power": {
             "status": "available",
+            "primary_direction": "drop",
             "blocks_release": False,
             "is_powered": is_powered,
             "baseline_rate": round(baseline_rate, 4),
@@ -801,6 +827,8 @@ def power_first_report(
             "target_power": target_power,
             "required_n_per_arm": req_per_arm,
             "required_n_total": req_total,
+            "gain_required_n_per_arm": gain_per_arm,
+            "gain_required_n_total": gain_total,
             "observed_n_per_arm": observed_n_per_arm,
             "days_required_by_daily_traffic": days_by_traffic,
         },

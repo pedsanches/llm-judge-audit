@@ -20,6 +20,7 @@ from eval_audit.pricing import assert_no_self_judging, estimate_cost_usd
 EXPECTED_TEMPERATURE = 0.0
 EXPECTED_MAX_RETRIES = 0
 EXPECTED_MAX_TOKENS = 512
+EXPECTED_TIMEOUT_SECONDS = 60
 
 
 def _effective_config_value(log: Any, field: str) -> Any:
@@ -30,6 +31,64 @@ def _effective_config_value(log: Any, field: str) -> Any:
         return cli_val
     plan_cfg = getattr(log.plan, "config", None) if getattr(log, "plan", None) else None
     return getattr(plan_cfg, field, None) if plan_cfg is not None else None
+
+
+def validate_eval_log_config(
+    log: Any,
+    *,
+    expected_max_tokens: int = EXPECTED_MAX_TOKENS,
+    expected_timeout: int = EXPECTED_TIMEOUT_SECONDS,
+) -> None:
+    """Enforce complete pre-registered ITT and generation config on an inspect-ai log."""
+    eff_temp = _effective_config_value(log, "temperature")
+    eff_retries = _effective_config_value(log, "max_retries")
+    eff_max_tok = _effective_config_value(log, "max_tokens")
+    eff_cache = _effective_config_value(log, "cache_prompt")
+    eff_timeout = _effective_config_value(log, "timeout")
+    eff_attempt_timeout = _effective_config_value(log, "attempt_timeout")
+
+    if eff_temp != EXPECTED_TEMPERATURE:
+        raise ValueError(
+            f"Protocol violation: temperature={eff_temp!r}, expected {EXPECTED_TEMPERATURE}."
+        )
+    if eff_retries != EXPECTED_MAX_RETRIES:
+        raise ValueError(
+            f"Protocol violation: max_retries={eff_retries!r}, expected {EXPECTED_MAX_RETRIES}."
+        )
+    if eff_max_tok != expected_max_tokens:
+        raise ValueError(
+            f"Protocol violation: max_tokens={eff_max_tok!r}, expected {expected_max_tokens}."
+        )
+    if eff_cache is not False:
+        raise ValueError(f"Protocol violation: cache_prompt={eff_cache!r}, expected False.")
+    if eff_timeout != expected_timeout:
+        raise ValueError(
+            f"Protocol violation: timeout={eff_timeout!r}, expected {expected_timeout}."
+        )
+    if eff_attempt_timeout != expected_timeout:
+        raise ValueError(
+            f"Protocol violation: attempt_timeout={eff_attempt_timeout!r}, "
+            f"expected {expected_timeout}."
+        )
+
+    eval_cfg = getattr(log.eval, "config", None)
+    if eval_cfg is None:
+        raise ValueError("Protocol violation: missing eval.config ITT flags.")
+    if getattr(eval_cfg, "fail_on_error", None) is not False:
+        raise ValueError(
+            f"Protocol violation: fail_on_error={getattr(eval_cfg, 'fail_on_error', None)!r}, "
+            "expected False."
+        )
+    if getattr(eval_cfg, "score_on_error", None) is not True:
+        raise ValueError(
+            f"Protocol violation: score_on_error={getattr(eval_cfg, 'score_on_error', None)!r}, "
+            "expected True."
+        )
+    retry_on_error = getattr(eval_cfg, "retry_on_error", None)
+    if retry_on_error not in (None, 0):
+        raise ValueError(
+            f"Protocol violation: retry_on_error={retry_on_error!r}, expected None or 0."
+        )
 
 
 def extract_eval_log(
@@ -61,25 +120,7 @@ def extract_eval_log(
             f"{expected_split!r}: {log_path}"
         )
 
-    # Validate pre-registered generation configuration
-    eff_temp = _effective_config_value(log, "temperature")
-    eff_retries = _effective_config_value(log, "max_retries")
-    eff_max_tok = _effective_config_value(log, "max_tokens")
-    eff_cache = _effective_config_value(log, "cache_prompt")
-    if eff_temp != EXPECTED_TEMPERATURE:
-        raise ValueError(
-            f"Protocol violation: temperature={eff_temp!r}, expected {EXPECTED_TEMPERATURE}."
-        )
-    if eff_retries != EXPECTED_MAX_RETRIES:
-        raise ValueError(
-            f"Protocol violation: max_retries={eff_retries!r}, expected {EXPECTED_MAX_RETRIES}."
-        )
-    if eff_max_tok != expected_max_tokens:
-        raise ValueError(
-            f"Protocol violation: max_tokens={eff_max_tok!r}, expected {expected_max_tokens}."
-        )
-    if eff_cache is not False:
-        raise ValueError(f"Protocol violation: cache_prompt={eff_cache!r}, expected False.")
+    validate_eval_log_config(log, expected_max_tokens=expected_max_tokens)
 
     model_id = str(log.eval.model)
     eval_id = str(log.eval.eval_id or "")

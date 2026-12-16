@@ -270,3 +270,159 @@ def test_load_frozen_split_rejects_tampered_file(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         load_frozen_split(tmp_path, "dev")
+
+
+def test_regional_haiku_pricing_and_two_direction_online_sizing() -> None:
+    # Regional US Bedrock Haiku 4.5 profile carries +10% tariff ($1.10 / $5.50 per 1M tokens)
+    cost = estimate_cost_usd("bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0", 535_972, 26_478)
+    assert cost is not None and math.isclose(cost, 0.7351982, abs_tol=1e-7)
+
+    rep = power_first_report(baseline_rate=368 / 450, target_delta=0.05, arms={})
+    assert rep["power"]["required_n_per_arm"] == 1031  # -5 pp drop
+    assert rep["power"]["gain_required_n_per_arm"] == 831  # +5 pp gain
+
+
+def test_validate_eval_log_config_rejects_tampered_itt_flags_and_timeouts() -> None:
+    from types import SimpleNamespace
+
+    from eval_audit.extract import validate_eval_log_config
+
+    def make_log(**overrides: object) -> object:
+        plan_cfg = SimpleNamespace(
+            temperature=overrides.get("temperature", 0.0),
+            max_retries=overrides.get("max_retries", 0),
+            max_tokens=overrides.get("max_tokens", 512),
+            cache_prompt=overrides.get("cache_prompt", False),
+            timeout=overrides.get("timeout", 60),
+            attempt_timeout=overrides.get("attempt_timeout", 60),
+        )
+        eval_cfg = SimpleNamespace(
+            fail_on_error=overrides.get("fail_on_error", False),
+            score_on_error=overrides.get("score_on_error", True),
+            retry_on_error=overrides.get("retry_on_error", None),
+        )
+        return SimpleNamespace(
+            eval=SimpleNamespace(model_generate_config=None, config=eval_cfg),
+            plan=SimpleNamespace(config=plan_cfg),
+        )
+
+    validate_eval_log_config(make_log())  # Baseline valid config passes
+    with pytest.raises(ValueError, match="fail_on_error"):
+        validate_eval_log_config(make_log(fail_on_error=True))
+    with pytest.raises(ValueError, match="score_on_error"):
+        validate_eval_log_config(make_log(score_on_error=False))
+    with pytest.raises(ValueError, match="timeout"):
+        validate_eval_log_config(make_log(timeout=30))
+    with pytest.raises(ValueError, match="attempt_timeout"):
+        validate_eval_log_config(make_log(attempt_timeout=None))
+    with pytest.raises(ValueError, match="retry_on_error"):
+        validate_eval_log_config(make_log(retry_on_error=2))
+
+
+def test_report_validator_rejects_swapped_arms_bad_types_tampered_cost_and_missing_hash() -> None:
+    from eval_audit.data import sha256_case_metadata
+    from eval_audit.report import (
+        EXPECTED_CHEAP_MODEL,
+        EXPECTED_LEXICAL_MODEL,
+        EXPECTED_STRONG_MODEL,
+        _validate_runs_against_manifest,
+    )
+
+    def make_valid_bundle() -> tuple[dict[str, list[dict[str, object]]], dict[str, object]]:
+        base = {
+            "id": "1",
+            "source_id": "s1",
+            "task_type": "QA",
+            "generator_model": "gpt-4-0613",
+            "gold": True,
+            "pred": True,
+            "status": "valid",
+        }
+        cheap_cost = estimate_cost_usd(EXPECTED_CHEAP_MODEL, 1000, 50)
+        strong_cost = estimate_cost_usd(EXPECTED_STRONG_MODEL, 1000, 50)
+        loaded = {
+            "lexical_baseline": [{**base, "model": EXPECTED_LEXICAL_MODEL, "cost_usd": 0.0}],
+            "cheap_run1": [
+                {
+                    **base,
+                    "model": EXPECTED_CHEAP_MODEL,
+                    "eval_id": "c1",
+                    "input_tokens": 1000,
+                    "output_tokens": 50,
+                    "cost_usd": round(cheap_cost or 0.0, 8),
+                }
+            ],
+            "cheap_run2": [
+                {
+                    **base,
+                    "model": EXPECTED_CHEAP_MODEL,
+                    "eval_id": "c2",
+                    "input_tokens": 1000,
+                    "output_tokens": 50,
+                    "cost_usd": round(cheap_cost or 0.0, 8),
+                }
+            ],
+            "strong_run1": [
+                {
+                    **base,
+                    "model": EXPECTED_STRONG_MODEL,
+                    "eval_id": "s1",
+                    "input_tokens": 1000,
+                    "output_tokens": 50,
+                    "cost_usd": round(strong_cost or 0.0, 8),
+                }
+            ],
+            "strong_run2": [
+                {
+                    **base,
+                    "model": EXPECTED_STRONG_MODEL,
+                    "eval_id": "s2",
+                    "input_tokens": 1000,
+                    "output_tokens": 50,
+                    "cost_usd": round(strong_cost or 0.0, 8),
+                }
+            ],
+        }
+        manifest = {
+            "splits": {
+                "test": {
+                    "n": 1,
+                    "ids": ["1"],
+                    "case_metadata_sha256": sha256_case_metadata(loaded["cheap_run1"]),
+                }
+            }
+        }
+        return loaded, manifest
+
+    loaded, manifest = make_valid_bundle()
+    assert _validate_runs_against_manifest(loaded, manifest) == (
+        EXPECTED_CHEAP_MODEL,
+        EXPECTED_STRONG_MODEL,
+    )
+
+    # 1. Missing case_metadata_sha256 must be rejected
+    loaded, manifest = make_valid_bundle()
+    del manifest["splits"]["test"]["case_metadata_sha256"]  # type: ignore[index]
+    with pytest.raises(ValueError, match="case_metadata_sha256"):
+        _validate_runs_against_manifest(loaded, manifest)
+
+    # 2. Swapped cheap/strong arms must be rejected
+    loaded, manifest = make_valid_bundle()
+    loaded["cheap_run1"][0]["model"] = EXPECTED_STRONG_MODEL
+    loaded["cheap_run2"][0]["model"] = EXPECTED_STRONG_MODEL
+    loaded["strong_run1"][0]["model"] = EXPECTED_CHEAP_MODEL
+    loaded["strong_run2"][0]["model"] = EXPECTED_CHEAP_MODEL
+    with pytest.raises(ValueError, match="Cheap arm model mismatch"):
+        _validate_runs_against_manifest(loaded, manifest)
+
+    # 3. String pred ("false") must be rejected
+    loaded, manifest = make_valid_bundle()
+    loaded["cheap_run1"][0]["pred"] = "false"
+    with pytest.raises(ValueError, match="non-bool pred"):
+        _validate_runs_against_manifest(loaded, manifest)
+
+    # 4. Tampered cost_usd must be rejected
+    loaded, manifest = make_valid_bundle()
+    loaded["strong_run1"][0]["cost_usd"] = 0.000001
+    with pytest.raises(ValueError, match="cost_usd mismatch"):
+        _validate_runs_against_manifest(loaded, manifest)

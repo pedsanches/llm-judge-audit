@@ -65,6 +65,10 @@
         0.631,
         0.7172
       ],
+      "itt_accuracy_ci95_exact": [
+        0.6309718065751925,
+        0.7171673881351422
+      ],
       "complete_case_accuracy": 0.6756,
       "complete_case_ci95": [
         0.631,
@@ -84,7 +88,9 @@
       },
       "cost_attribution_complete": true,
       "completions_without_price": 0,
+      "total_cost_usd_exact": 0.0,
       "total_cost_usd": 0.0,
+      "cost_per_itt_correct_usd_exact": 0.0,
       "cost_per_itt_correct_usd": 0.0
     },
     "cheap_run1": {
@@ -102,6 +108,10 @@
       "itt_accuracy_ci95": [
         0.7629,
         0.8364
+      ],
+      "itt_accuracy_ci95_exact": [
+        0.7629284753764083,
+        0.8363997585553071
       ],
       "complete_case_accuracy": 0.8022,
       "complete_case_ci95": [
@@ -122,7 +132,9 @@
       },
       "cost_attribution_complete": true,
       "completions_without_price": 0,
+      "total_cost_usd_exact": 0.03968414,
       "total_cost_usd": 0.039684,
+      "cost_per_itt_correct_usd_exact": 0.00010992836565096953,
       "cost_per_itt_correct_usd": 0.00011
     },
     "cheap_run2": {
@@ -140,6 +152,10 @@
       "itt_accuracy_ci95": [
         0.7676,
         0.8405
+      ],
+      "itt_accuracy_ci95_exact": [
+        0.7676457402790439,
+        0.8404961441516675
       ],
       "complete_case_accuracy": 0.8067,
       "complete_case_ci95": [
@@ -160,7 +176,9 @@
       },
       "cost_attribution_complete": true,
       "completions_without_price": 0,
+      "total_cost_usd_exact": 0.03968294,
       "total_cost_usd": 0.039683,
+      "cost_per_itt_correct_usd_exact": 0.00010931939393939394,
       "cost_per_itt_correct_usd": 0.000109
     },
     "strong_run1": {
@@ -180,6 +198,10 @@
         0.7795,
         0.8507
       ],
+      "itt_accuracy_ci95_exact": [
+        0.7794710896497299,
+        0.8507049210284712
+      ],
       "complete_case_accuracy": 0.8251,
       "complete_case_ci95": [
         0.7871,
@@ -199,8 +221,10 @@
       },
       "cost_attribution_complete": true,
       "completions_without_price": 0,
-      "total_cost_usd": 0.668362,
-      "cost_per_itt_correct_usd": 0.001816
+      "total_cost_usd_exact": 0.7351982,
+      "total_cost_usd": 0.735198,
+      "cost_per_itt_correct_usd_exact": 0.001997821195652174,
+      "cost_per_itt_correct_usd": 0.001998
     },
     "strong_run2": {
       "n_total": 450,
@@ -220,6 +244,10 @@
         0.7795,
         0.8507
       ],
+      "itt_accuracy_ci95_exact": [
+        0.7794710896497299,
+        0.8507049210284712
+      ],
       "complete_case_accuracy": 0.8251,
       "complete_case_ci95": [
         0.7871,
@@ -239,8 +267,10 @@
       },
       "cost_attribution_complete": true,
       "completions_without_price": 0,
-      "total_cost_usd": 0.668387,
-      "cost_per_itt_correct_usd": 0.001816
+      "total_cost_usd_exact": 0.7352257,
+      "total_cost_usd": 0.735226,
+      "cost_per_itt_correct_usd_exact": 0.0019978959239130433,
+      "cost_per_itt_correct_usd": 0.001998
     }
   },
   "by_task": {
@@ -261,6 +291,10 @@
           0.4145,
           0.5725
         ],
+        "itt_accuracy_ci95_exact": [
+          0.41449676994631696,
+          0.5725028333119242
+        ],
         "complete_case_accuracy": 0.4933,
         "complete_case_ci95": [
           0.4145,
@@ -280,7 +314,9 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
+        "total_cost_usd_exact": 0.0,
         "total_cost_usd": 0.0,
+        "cost_per_itt_correct_usd_exact": 0.0,
         "cost_per_itt_correct_usd": 0.0
       },
       "QA": {
@@ -298,6 +334,10 @@
         "itt_accuracy_ci95": [
           0.6857,
           0.8213
+        ],
+        "itt_accuracy_ci95_exact": [
+          0.6857086062445535,
+          0.8213068666840467
         ],
         "complete_case_accuracy": 0.76,
         "complete_case_ci95": [
@@ -318,7 +358,9 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
+        "total_cost_usd_exact": 0.0,
         "total_cost_usd": 0.0,
+        "cost_per_itt_correct_usd_exact": 0.0,
         "cost_per_itt_correct_usd": 0.0
       },
       "Summary": {
@@ -336,6 +378,10 @@
         "itt_accuracy_ci95": [
           0.7,
           0.833
+        ],
+        "itt_accuracy_ci95_exact": [
+          0.6999980606806022,
+          0.8330182057315159
         ],
         "complete_case_accuracy": 0.7733,
         "complete_case_ci95": [
@@ -356,7 +402,9 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
+        "total_cost_usd_exact": 0.0,
         "total_cost_usd": 0.0,
+        "cost_per_itt_correct_usd_exact": 0.0,
         "cost_per_itt_correct_usd": 0.0
       }
     },
@@ -377,6 +425,10 @@
           0.6644,
           0.8036
         ],
+        "itt_accuracy_ci95_exact": [
+          0.6644356718314847,
+          0.8035786108718385
+        ],
         "complete_case_accuracy": 0.74,
         "complete_case_ci95": [
           0.6644,
@@ -396,7 +448,9 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
+        "total_cost_usd_exact": 0.01581718,
         "total_cost_usd": 0.015817,
+        "cost_per_itt_correct_usd_exact": 0.0001424971171171171,
         "cost_per_itt_correct_usd": 0.000142
       },
       "QA": {
@@ -414,6 +468,10 @@
         "itt_accuracy_ci95": [
           0.7508,
           0.8732
+        ],
+        "itt_accuracy_ci95_exact": [
+          0.7507767216820398,
+          0.873242321922391
         ],
         "complete_case_accuracy": 0.82,
         "complete_case_ci95": [
@@ -434,7 +492,9 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
+        "total_cost_usd_exact": 0.0102845,
         "total_cost_usd": 0.010285,
+        "cost_per_itt_correct_usd_exact": 8.361382113821138e-05,
         "cost_per_itt_correct_usd": 8.4e-05
       },
       "Summary": {
@@ -452,6 +512,10 @@
         "itt_accuracy_ci95": [
           0.7804,
           0.8956
+        ],
+        "itt_accuracy_ci95_exact": [
+          0.7804201682766676,
+          0.8956004622947993
         ],
         "complete_case_accuracy": 0.8467,
         "complete_case_ci95": [
@@ -472,7 +536,9 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
+        "total_cost_usd_exact": 0.013582460000000001,
         "total_cost_usd": 0.013582,
+        "cost_per_itt_correct_usd_exact": 0.00010694850393700788,
         "cost_per_itt_correct_usd": 0.000107
       }
     },
@@ -494,6 +560,10 @@
           0.7434,
           0.8676
         ],
+        "itt_accuracy_ci95_exact": [
+          0.7434428016958636,
+          0.8675758451668085
+        ],
         "complete_case_accuracy": 0.8356,
         "complete_case_ci95": [
           0.767,
@@ -513,8 +583,10 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
-        "total_cost_usd": 0.276552,
-        "cost_per_itt_correct_usd": 0.002267
+        "total_cost_usd_exact": 0.3042072,
+        "total_cost_usd": 0.304207,
+        "cost_per_itt_correct_usd_exact": 0.0024935016393442624,
+        "cost_per_itt_correct_usd": 0.002494
       },
       "QA": {
         "n_total": 150,
@@ -531,6 +603,10 @@
         "itt_accuracy_ci95": [
           0.7434,
           0.8676
+        ],
+        "itt_accuracy_ci95_exact": [
+          0.7434428016958636,
+          0.8675758451668085
         ],
         "complete_case_accuracy": 0.8133,
         "complete_case_ci95": [
@@ -551,8 +627,10 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
-        "total_cost_usd": 0.17059,
-        "cost_per_itt_correct_usd": 0.001398
+        "total_cost_usd_exact": 0.187649,
+        "total_cost_usd": 0.187649,
+        "cost_per_itt_correct_usd_exact": 0.0015381065573770493,
+        "cost_per_itt_correct_usd": 0.001538
       },
       "Summary": {
         "n_total": 150,
@@ -569,6 +647,10 @@
         "itt_accuracy_ci95": [
           0.7581,
           0.8789
+        ],
+        "itt_accuracy_ci95_exact": [
+          0.7581400726100628,
+          0.8788793677361272
         ],
         "complete_case_accuracy": 0.8267,
         "complete_case_ci95": [
@@ -589,8 +671,10 @@
         },
         "cost_attribution_complete": true,
         "completions_without_price": 0,
-        "total_cost_usd": 0.22122,
-        "cost_per_itt_correct_usd": 0.001784
+        "total_cost_usd_exact": 0.243342,
+        "total_cost_usd": 0.243342,
+        "cost_per_itt_correct_usd_exact": 0.001962435483870968,
+        "cost_per_itt_correct_usd": 0.001962
       }
     }
   },
@@ -840,7 +924,7 @@
     "meets_p_threshold": false,
     "verdict": "prefer_cheap"
   },
-  "cost_ratio_strong_over_cheap": 16.51,
+  "cost_ratio_strong_over_cheap": 18.17,
   "aa_reliability": {
     "cheap_judge": {
       "n": 450,
@@ -1179,6 +1263,7 @@
   "online_power_first_report": {
     "power": {
       "status": "available",
+      "primary_direction": "drop",
       "blocks_release": false,
       "is_powered": false,
       "baseline_rate": 0.8178,
@@ -1187,6 +1272,8 @@
       "target_power": 0.8,
       "required_n_per_arm": 1031,
       "required_n_total": 2062,
+      "gain_required_n_per_arm": 831,
+      "gain_required_n_total": 1662,
       "observed_n_per_arm": null,
       "days_required_by_daily_traffic": {
         "10_traces_per_day": 207,

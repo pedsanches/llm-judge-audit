@@ -13,7 +13,7 @@ import matplotlib.pyplot as plt
 matplotlib.use("Agg")
 
 from eval_audit.data import load_manifest, sha256_case_metadata
-from eval_audit.pricing import assert_no_self_judging
+from eval_audit.pricing import assert_no_self_judging, estimate_cost_usd
 from eval_audit.stats import (
     aa_reliability,
     encode_gold_labels,
@@ -32,6 +32,10 @@ from eval_audit.stats import (
 README_START_MARKER = "<!-- RESULTS:START -->"
 README_END_MARKER = "<!-- RESULTS:END -->"
 SUBSAMPLE_SIZES = (30, 60, 90, 150, 225, 300)
+EXPECTED_LEXICAL_MODEL = "lexical-novelty-baseline"
+EXPECTED_CHEAP_MODEL = "bedrock/zai.glm-4.7-flash"
+EXPECTED_STRONG_MODEL = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
+ALLOWED_STATUSES = frozenset({"valid", "parse_error", "api_error", "refusal", "truncated"})
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -49,11 +53,18 @@ def _itt_correct_flags(records: list[dict[str, Any]]) -> list[bool]:
 def _validate_runs_against_manifest(
     loaded: dict[str, list[dict[str, Any]]],
     manifest: dict[str, Any],
+    *,
+    expected_cheap_model: str = EXPECTED_CHEAP_MODEL,
+    expected_strong_model: str = EXPECTED_STRONG_MODEL,
 ) -> tuple[str, str]:
-    """Enforce manifest ID/metadata integrity, model identity, and distinct A/A run identity."""
+    """Enforce manifest ID/metadata integrity, strict types, exact arm models, cost, and A/A identity."""
     test_spec = manifest["splits"]["test"]
     expected_ids = sorted(str(i) for i in test_spec["ids"])
     expected_meta_hash = test_spec.get("case_metadata_sha256")
+    if not isinstance(expected_meta_hash, str) or not expected_meta_hash.strip():
+        raise ValueError(
+            "Manifest missing required 'case_metadata_sha256' for test split verification."
+        )
 
     for name, rows in loaded.items():
         ids = [str(r["id"]) for r in rows]
@@ -62,15 +73,32 @@ def _validate_runs_against_manifest(
                 f"Run '{name}' IDs do not match frozen manifest test split "
                 f"(expected {test_spec['n']} official IDs, got {len(ids)})."
             )
-        if expected_meta_hash is not None:
-            actual_meta_hash = sha256_case_metadata(rows)
-            if actual_meta_hash != expected_meta_hash:
+        for r in rows:
+            if type(r.get("gold")) is not bool:
                 raise ValueError(
-                    f"Run '{name}' case metadata/gold hash mismatch vs manifest: "
-                    f"expected {expected_meta_hash}, got {actual_meta_hash}."
+                    f"Run '{name}' record {r.get('id')} has non-bool gold: {r.get('gold')!r}."
+                )
+            st = r.get("status")
+            if st not in ALLOWED_STATUSES:
+                raise ValueError(f"Run '{name}' record {r.get('id')} has invalid status: {st!r}.")
+            pred = r.get("pred")
+            if st == "valid":
+                if type(pred) is not bool:
+                    raise ValueError(
+                        f"Run '{name}' record {r.get('id')} has status='valid' with non-bool pred: {pred!r}."
+                    )
+            elif pred is not None:
+                raise ValueError(
+                    f"Run '{name}' record {r.get('id')} has status={st!r} with non-None pred: {pred!r}."
                 )
 
-    # Validate model identity & anti-self-judging
+        actual_meta_hash = sha256_case_metadata(rows)
+        if actual_meta_hash != expected_meta_hash:
+            raise ValueError(
+                f"Run '{name}' case metadata/gold hash mismatch vs manifest: "
+                f"expected {expected_meta_hash}, got {actual_meta_hash}."
+            )
+
     def single_field(name: str, field: str) -> str:
         vals = {str(r.get(field, "")) for r in loaded[name]}
         if len(vals) != 1 or "" in vals:
@@ -80,21 +108,24 @@ def _validate_runs_against_manifest(
         return next(iter(vals))
 
     lex_model = single_field("lexical_baseline", "model")
-    if lex_model != "lexical-novelty-baseline":
+    if lex_model != EXPECTED_LEXICAL_MODEL:
         raise ValueError(f"Unexpected lexical_baseline model: {lex_model!r}")
 
     cheap_m1 = single_field("cheap_run1", "model")
     cheap_m2 = single_field("cheap_run2", "model")
-    if cheap_m1 != cheap_m2:
-        raise ValueError(f"cheap_run1 ({cheap_m1}) and cheap_run2 ({cheap_m2}) models differ.")
+    if cheap_m1 != expected_cheap_model or cheap_m2 != expected_cheap_model:
+        raise ValueError(
+            f"Cheap arm model mismatch: got ({cheap_m1!r}, {cheap_m2!r}), "
+            f"expected {expected_cheap_model!r}."
+        )
 
     strong_m1 = single_field("strong_run1", "model")
     strong_m2 = single_field("strong_run2", "model")
-    if strong_m1 != strong_m2:
-        raise ValueError(f"strong_run1 ({strong_m1}) and strong_run2 ({strong_m2}) models differ.")
-
-    if cheap_m1 == strong_m1:
-        raise ValueError(f"cheap and strong judges cannot share the same model ID: {cheap_m1}")
+    if strong_m1 != expected_strong_model or strong_m2 != expected_strong_model:
+        raise ValueError(
+            f"Strong arm model mismatch: got ({strong_m1!r}, {strong_m2!r}), "
+            f"expected {expected_strong_model!r}."
+        )
 
     generators = {str(r["generator_model"]) for r in loaded["cheap_run1"]}
     assert_no_self_judging(cheap_m1, generators)
@@ -110,6 +141,38 @@ def _validate_runs_against_manifest(
     strong_e2 = single_field("strong_run2", "eval_id")
     if strong_e1 == strong_e2:
         raise ValueError(f"strong_run1 and strong_run2 share identical eval_id ({strong_e1}).")
+
+    # Verify stored per-record cost against recomputed token cost (prevents tampered costs)
+    for name in ("lexical_baseline", "cheap_run1", "cheap_run2", "strong_run1", "strong_run2"):
+        for r in loaded[name]:
+            if name == "lexical_baseline":
+                if r.get("cost_usd") != 0.0:
+                    raise ValueError(
+                        f"Lexical baseline record {r['id']} has non-zero cost_usd={r.get('cost_usd')!r}."
+                    )
+                continue
+            expected_cost = estimate_cost_usd(
+                str(r["model"]),
+                r.get("input_tokens"),
+                r.get("output_tokens"),
+                input_tokens_cache_read=r.get("input_tokens_cache_read"),
+                input_tokens_cache_write=r.get("input_tokens_cache_write"),
+            )
+            stored_cost = r.get("cost_usd")
+            if expected_cost is None:
+                if stored_cost is not None:
+                    raise ValueError(
+                        f"Run '{name}' record {r['id']} has stored cost_usd={stored_cost!r} "
+                        "but recomputed cost is unavailable (None)."
+                    )
+            else:
+                if stored_cost is None or abs(float(stored_cost) - expected_cost) > 1e-6:
+                    raise ValueError(
+                        f"Run '{name}' record {r['id']} cost_usd mismatch: stored={stored_cost!r}, "
+                        f"recomputed={expected_cost:.8f} from tokens."
+                    )
+                # Use exact unrounded recomputed cost in downstream aggregations
+                r["cost_usd"] = expected_cost
 
     return cheap_m1, strong_m1
 
@@ -216,9 +279,9 @@ def build_results(repo_root: Path) -> dict[str, Any]:
         ),
     }
 
-    # Cost ratio (strong / cheap per ITT-correct case)
-    c_cheap = summaries["cheap_run1"]["cost_per_itt_correct_usd"]
-    c_strong = summaries["strong_run1"]["cost_per_itt_correct_usd"]
+    # Cost ratio (strong / cheap per ITT-correct case, computed from exact unrounded costs)
+    c_cheap = summaries["cheap_run1"]["cost_per_itt_correct_usd_exact"]
+    c_strong = summaries["strong_run1"]["cost_per_itt_correct_usd_exact"]
     cost_ratio = round(c_strong / c_cheap, 2) if (c_cheap and c_strong) else None
 
     # Power-first online experiment sizing report (resilient to boundary rates)
@@ -463,15 +526,16 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
     missing_cost_labels: list[str] = []
     for arm_key, label, color in arm_points:
         s = results["summaries"][arm_key]
-        raw_cost = s["cost_per_itt_correct_usd"]
+        raw_cost = s.get("cost_per_itt_correct_usd_exact", s["cost_per_itt_correct_usd"])
         if raw_cost is None:
             missing_cost_labels.append(label.replace("\n", " "))
             continue
         cost_1k = raw_cost * 1000.0
         plotted_costs.append(cost_1k)
-        acc = s["itt_accuracy"] * 100.0
-        lo = (s["itt_accuracy"] - s["itt_accuracy_ci95"][0]) * 100.0
-        hi = (s["itt_accuracy_ci95"][1] - s["itt_accuracy"]) * 100.0
+        acc = s["itt_accuracy_exact"] * 100.0
+        ci_exact = s.get("itt_accuracy_ci95_exact", s["itt_accuracy_ci95"])
+        lo = (s["itt_accuracy_exact"] - ci_exact[0]) * 100.0
+        hi = (ci_exact[1] - s["itt_accuracy_exact"]) * 100.0
         ax2.errorbar(
             [cost_1k],
             [acc],
@@ -550,9 +614,9 @@ def render_results_markdown(results: dict[str, Any]) -> str:
         "",
         "| System | Valid JSON | ITT Accuracy (95% Wilson CI) | Complete-Case Acc | 3-Class ITT κ | Complete-Case κ | Cost / 1k ITT-correct |",
         "|---|---:|---:|---:|---:|---:|---:|",
-        f"| Lexical baseline (zero-LLM) | {s_lex['valid_rate'] * 100:.1f}% | {s_lex['itt_accuracy'] * 100:.1f}% {fmt_ci(s_lex['itt_accuracy_ci95'])} | {fmt_pct(s_lex['complete_case_accuracy'])} | {_fmt_opt(s_lex['kappa_itt_exact'])} | {_fmt_opt(s_lex['kappa_complete_case'])} | $0.000 |",
-        f"| `zai.glm-4.7-flash` (run 1) | {s_ch['valid_rate'] * 100:.1f}% | {s_ch['itt_accuracy'] * 100:.1f}% {fmt_ci(s_ch['itt_accuracy_ci95'])} | {fmt_pct(s_ch['complete_case_accuracy'])} | {_fmt_opt(s_ch['kappa_itt_exact'])} | {_fmt_opt(s_ch['kappa_complete_case'])} | {fmt_cost(s_ch['cost_per_itt_correct_usd'])} |",
-        f"| `claude-haiku-4-5` (run 1) | {s_st['valid_rate'] * 100:.1f}% | {s_st['itt_accuracy'] * 100:.1f}% {fmt_ci(s_st['itt_accuracy_ci95'])} | {fmt_pct(s_st['complete_case_accuracy'])} | {_fmt_opt(s_st['kappa_itt_exact'])} | {_fmt_opt(s_st['kappa_complete_case'])} | {fmt_cost(s_st['cost_per_itt_correct_usd'])} |",
+        f"| Lexical baseline (zero-LLM) | N/A | {s_lex['itt_accuracy_exact'] * 100:.1f}% {fmt_ci(s_lex['itt_accuracy_ci95_exact'])} | {fmt_pct(s_lex['complete_case_accuracy'])} | {_fmt_opt(s_lex['kappa_itt_exact'])} | {_fmt_opt(s_lex['kappa_complete_case'])} | $0.000 |",
+        f"| `zai.glm-4.7-flash` (run 1) | {s_ch['valid_rate'] * 100:.1f}% | {s_ch['itt_accuracy_exact'] * 100:.1f}% {fmt_ci(s_ch['itt_accuracy_ci95_exact'])} | {fmt_pct(s_ch['complete_case_accuracy'])} | {_fmt_opt(s_ch['kappa_itt_exact'])} | {_fmt_opt(s_ch['kappa_complete_case'])} | {fmt_cost(s_ch['cost_per_itt_correct_usd_exact'])} |",
+        f"| `claude-haiku-4-5` (run 1) | {s_st['valid_rate'] * 100:.1f}% | {s_st['itt_accuracy_exact'] * 100:.1f}% {fmt_ci(s_st['itt_accuracy_ci95_exact'])} | {fmt_pct(s_st['complete_case_accuracy'])} | {_fmt_opt(s_st['kappa_itt_exact'])} | {_fmt_opt(s_st['kappa_complete_case'])} | {fmt_cost(s_st['cost_per_itt_correct_usd_exact'])} |",
         "",
         "### Paired Comparisons (Exact Two-Sided McNemar & Newcombe Method 10 95% CI)",
         "",
@@ -576,8 +640,8 @@ def render_results_markdown(results: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"- **Pre-registered promotion decision (`{dec['rule']}`):** **`{dec['verdict']}`** (unrounded Δ = `{dec['delta_strong_minus_cheap_exact'] * 100:+.2f} pp`, exact `p = {dec['p_value_exact_unrounded']:.6f}`).",
-            f"- **Cost ratio (Haiku 4.5 / GLM-4.7-flash per ITT-correct verdict):** **{results['cost_ratio_strong_over_cheap'] if results['cost_ratio_strong_over_cheap'] is not None else 'n/a'}×**.",
+            f"- **Pre-registered promotion decision (`{dec['rule']}`):** **`{dec['verdict']}`** (Δ = `{dec['delta_strong_minus_cheap_exact'] * 100:+.2f} pp` [exact `{dec['delta_strong_minus_cheap_exact']:.6f}`], exact `p = {dec['p_value_exact_unrounded']:.6f}`). Secondary per-task p-values above are unadjusted for multiple comparisons.",
+            f"- **Cost ratio (Haiku 4.5 US regional profile / GLM-4.7-flash per ITT-correct verdict, from exact unrounded costs):** **{results['cost_ratio_strong_over_cheap'] if results['cost_ratio_strong_over_cheap'] is not None else 'n/a'}×**.",
             "",
             "### A/A Stochastic Diagnostics (`run1` vs. `run2` at `temperature = 0.0`)",
             "",
@@ -600,16 +664,21 @@ def render_results_markdown(results: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"- **Pre-fixed anchor-size criterion (`P(|κ_n − κ_full| ≥ 0.15) ≤ 5%`):** GLM-4.7-flash reaches criterion at **`n = {anc['cheap_judge_min_n']}`**; Haiku 4.5 reaches criterion at **`n = {anc['strong_judge_min_n']}`** (at `n = 450`, without-replacement error against `κ_full` is 0 by definition).",
-            f"- **Superpopulation inference (`N = 450` stratified bootstrap 95% CI with replacement):** GLM-4.7-flash κ = **{_fmt_opt(s_ch['kappa_itt_exact'])}** ([{_fmt_opt(boot_ch['ci95_low'], '.3f')}, {_fmt_opt(boot_ch['ci95_high'], '.3f')}], width {_fmt_opt(boot_ch['ci95_width'], '.3f')}); Haiku 4.5 κ = **{_fmt_opt(s_st['kappa_itt_exact'])}** ([{_fmt_opt(boot_st['ci95_low'], '.3f')}, {_fmt_opt(boot_st['ci95_high'], '.3f')}], width {_fmt_opt(boot_st['ci95_width'], '.3f')}).",
+            f"- **Pre-fixed anchor-size criterion (`P(|κ_n − κ_full| ≥ 0.15) ≤ 5%`):** smallest evaluated grid sizes reaching the criterion are **`n = {anc['cheap_judge_min_n']}`** for GLM-4.7-flash and **`n = {anc['strong_judge_min_n']}`** for Haiku 4.5 (evaluated grid: `30, 60, 90, 150, 225, 300`; at `n = 450`, without-replacement error against `κ_full` is 0 by definition).",
+            f"- **Superpopulation inference (`N = 450` stratified bootstrap 95% CI with replacement, assuming new i.i.d. draws from the same fixed task mix):** GLM-4.7-flash κ = **{_fmt_opt(s_ch['kappa_itt_exact'])}** ([{_fmt_opt(boot_ch['ci95_low'], '.3f')}, {_fmt_opt(boot_ch['ci95_high'], '.3f')}], width {_fmt_opt(boot_ch['ci95_width'], '.3f')}); Haiku 4.5 κ = **{_fmt_opt(s_st['kappa_itt_exact'])}** ([{_fmt_opt(boot_st['ci95_low'], '.3f')}, {_fmt_opt(boot_st['ci95_high'], '.3f')}], width {_fmt_opt(boot_st['ci95_width'], '.3f')}).",
             "",
             "### Online Experiment Sizing (`power`-first report, `blocks_release = false`)",
             "",
         ]
     )
     if pwr["status"] == "available":
+        gain_note = (
+            f" (detecting a **+5 pp gain** to {(pwr['baseline_rate'] + 0.05) * 100:.1f}% requires **{pwr['gain_required_n_per_arm']:,} traces/arm**, **{pwr['gain_required_n_total']:,} total**)"
+            if pwr.get("gain_required_n_per_arm")
+            else ""
+        )
         lines.append(
-            f"Detecting a **5 pp** shift from Haiku 4.5's baseline ({pwr['baseline_rate'] * 100:.1f}%) at α = 0.05 and 80% power requires **{pwr['required_n_per_arm']:,} traces/arm** (**{pwr['required_n_total']:,} total**): "
+            f"Detecting a **−5 pp drop** from Haiku 4.5's baseline ({pwr['baseline_rate'] * 100:.1f}% → {(pwr['baseline_rate'] - 0.05) * 100:.1f}%) at α = 0.05 and 80% power requires **{pwr['required_n_per_arm']:,} traces/arm** (**{pwr['required_n_total']:,} total**){gain_note}. Illustrative traffic tiers (updated post-preregistration for drop sizing): "
             + ", ".join(
                 f"{k.replace('_traces_per_day', '')} traces/day → **{v} days**"
                 for k, v in pwr["days_required_by_daily_traffic"].items()

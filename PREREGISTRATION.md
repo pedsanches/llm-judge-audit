@@ -94,3 +94,11 @@ Two recent cost-benefit models from disjoint labs on AWS Bedrock (`us-east-1`, S
 - Upstream `RAGTruth` human labels may contain annotation noise, capping observable judge accuracy and $\kappa$.
 - `run1` vs. `run2` at `temperature = 0.0` measures serving/hardware non-determinism rather than high-temperature sampling variance.
 - The lexical baseline adapts 3 per-task thresholds on `dev` (`N = 90`), whereas both LLM judges use a single zero-shot prompt; the comparison therefore evaluates fixed systems with different degrees of `dev` adaptation.
+
+---
+
+## 6. Post-Run Amendments (Logged Transparently After Frozen `test` Execution)
+
+- **2026-12-16 (Pricing correction — US regional inference profile):** The executed strong-judge endpoint `bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0` uses AWS Bedrock's **US regional cross-region inference profile (`us.`)**, which carries the official +10% regional rate (`$1.10` input / `$5.50` output per 1M tokens) rather than the Global profile rate (`$1.00` / `$5.00`) listed in Section 2 above. No evaluations were re-run and zero verdicts or token counts changed; per-case costs were recomputed from the frozen token counts (`$0.735198` total, `$1.998` per 1k ITT-correct verdicts on run 1, yielding an unrounded **18.17×** cost ratio over `zai.glm-4.7-flash`).
+- **2026-12-16 (Illustrative online traffic tiers):** The illustrative daily traffic tiers in `power_first_report()` were updated post-run from `(5, 25, 100, 500)` to `(10, 50, 200, 1000)` traces/day, and both `-5 pp` drop (`1,031/arm`) and `+5 pp` gain (`831/arm`) sizing are reported explicitly.
+

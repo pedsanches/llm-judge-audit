@@ -16,16 +16,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       - name: Lint
-        run: uv run ruff check src tasks tests
+        run: uv run --no-sync ruff check src tasks tests
 
       - name: Unit & contract tests
-        run: uv run pytest -q
+        run: uv run --no-sync pytest -q
 
       - name: Verify offline reproducibility & README sync
         run: |
-          uv run eval-audit report
-          uv run eval-audit verify-readme
+          uv run --no-sync eval-audit report
+          uv run --no-sync eval-audit verify-readme
           git diff --exit-code artifacts/results.json README.md

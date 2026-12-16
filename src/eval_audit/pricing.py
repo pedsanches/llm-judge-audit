@@ -29,11 +29,14 @@ BEDROCK_PRICES_USD_PER_1M: dict[str, ModelPrice] = {
         source_note="AWS Bedrock us-east-1 Standard On-Demand (GLM-4.7-flash)",
     ),
     "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0": ModelPrice(
-        input_per_1m_usd=1.00,
-        output_per_1m_usd=5.00,
+        input_per_1m_usd=1.10,
+        output_per_1m_usd=5.50,
         provider_family="anthropic-claude",
         pricing_date="2026-12-16",
-        source_note="AWS Bedrock us-east-1 Standard On-Demand (Claude Haiku 4.5)",
+        source_note=(
+            "AWS Bedrock us-east-1 Regional US inference profile (us.) Standard On-Demand "
+            "(Claude Haiku 4.5; +10% over Global $1.00/$5.00)"
+        ),
     ),
     "bedrock/us.amazon.nova-2-lite-v1:0": ModelPrice(
         input_per_1m_usd=0.30,
