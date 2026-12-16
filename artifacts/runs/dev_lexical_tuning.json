@@ -1,0 +1,30 @@
+{
+  "mode": "per_task_type",
+  "frozen_thresholds": {
+    "Data2txt": 0.61,
+    "QA": 0.3,
+    "Summary": 0.48
+  },
+  "by_task": {
+    "Data2txt": {
+      "threshold": 0.61,
+      "dev_kappa": 0.2683,
+      "dev_n": 30
+    },
+    "QA": {
+      "threshold": 0.3,
+      "dev_kappa": 0.5333,
+      "dev_n": 30
+    },
+    "Summary": {
+      "threshold": 0.48,
+      "dev_kappa": 0.4444,
+      "dev_n": 30
+    }
+  },
+  "pooled_reference": {
+    "threshold": 0.47,
+    "dev_kappa": 0.5,
+    "dev_n": 90
+  }
+}

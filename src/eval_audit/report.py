@@ -225,7 +225,7 @@ def build_results(repo_root: Path) -> dict[str, Any]:
     online_power = power_first_report(
         baseline_rate=summaries["strong_run1"]["itt_accuracy_exact"],
         target_delta=0.05,
-        daily_traffic_scenarios=(5, 25, 100, 500),
+        daily_traffic_scenarios=(10, 50, 200, 1000),
         arms={
             "cheap_judge": {
                 "model": cheap_model,
@@ -384,8 +384,16 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
     ax1.set_xlabel("Distinct human-labeled cases (n)")
     ax1.set_ylabel("3-category ITT Cohen's κ")
     ax1.set_xticks([30, 60, 90, 150, 225, 300, n_test])
-    ax1.set_ylim(-0.1, 1.0)
-    ax1.legend(frameon=False, fontsize=7.8, loc="lower right")
+    ax1.set_ylim(-0.08, 1.0)
+    ax1.legend(
+        frameon=True,
+        facecolor="white",
+        edgecolor="#e0e0e0",
+        framealpha=0.95,
+        fontsize=7.8,
+        loc="lower right",
+        bbox_to_anchor=(0.99, 0.08),
+    )
 
     ax2.axhline(5.0, color="#b2182b", linestyle="--", linewidth=1.2, label="5% risk threshold")
     ax2.set_title("Risk of misestimating full-sample κ by ≥ 0.15")
@@ -440,14 +448,14 @@ def generate_figures(repo_root: Path, results: dict[str, Any]) -> list[Path]:
         )
     ax1.set_xticks(x)
     ax1.set_xticklabels(tasks)
-    ax1.set_ylim(0, 108)
+    ax1.set_ylim(0, 114)
     ax1.set_ylabel("ITT accuracy (%) with 95% Wilson CI")
     ax1.set_title("Hallucination-judge accuracy across RAGTruth task types")
-    ax1.legend(frameon=False, fontsize=8.5, loc="lower right")
+    ax1.legend(frameon=False, fontsize=8.3, loc="upper center", ncol=2)
 
     # Right panel: preserve unavailable cost (never coerce None to $0)
     arm_points = [
-        ("lexical_baseline", "Lexical\n($0)", "#888888"),
+        ("lexical_baseline", "Lexical baseline", "#888888"),
         ("cheap_run1", "GLM-4.7-flash", "#1f77b4"),
         ("strong_run1", "Claude Haiku 4.5", "#d95f02"),
     ]
@@ -534,22 +542,25 @@ def render_results_markdown(results: dict[str, Any]) -> str:
     def fmt_cost(c: float | None) -> str:
         return "n/a" if c is None else f"${c * 1000.0:.3f}"
 
+    def fmt_p(p: float) -> str:
+        return "< 0.0001" if p < 0.0001 else f"{p:.4f}"
+
     lines = [
         f"### Main Benchmark Results (`N = {results['dataset']['test_n']}` source-disjoint RAGTruth test cases)",
         "",
         "| System | Valid JSON | ITT Accuracy (95% Wilson CI) | Complete-Case Acc | 3-Class ITT κ | Complete-Case κ | Cost / 1k ITT-correct |",
         "|---|---:|---:|---:|---:|---:|---:|",
-        f"| Lexical baseline (zero-LLM) | {s_lex['valid_rate'] * 100:.1f}% | {s_lex['itt_accuracy'] * 100:.1f}% {fmt_ci(s_lex['itt_accuracy_ci95'])} | {fmt_pct(s_lex['complete_case_accuracy'])} | {_fmt_opt(s_lex['kappa_itt'])} | {_fmt_opt(s_lex['kappa_complete_case'])} | $0.000 |",
-        f"| `zai.glm-4.7-flash` (run 1) | {s_ch['valid_rate'] * 100:.1f}% | {s_ch['itt_accuracy'] * 100:.1f}% {fmt_ci(s_ch['itt_accuracy_ci95'])} | {fmt_pct(s_ch['complete_case_accuracy'])} | {_fmt_opt(s_ch['kappa_itt'])} | {_fmt_opt(s_ch['kappa_complete_case'])} | {fmt_cost(s_ch['cost_per_itt_correct_usd'])} |",
-        f"| `claude-haiku-4-5` (run 1) | {s_st['valid_rate'] * 100:.1f}% | {s_st['itt_accuracy'] * 100:.1f}% {fmt_ci(s_st['itt_accuracy_ci95'])} | {fmt_pct(s_st['complete_case_accuracy'])} | {_fmt_opt(s_st['kappa_itt'])} | {_fmt_opt(s_st['kappa_complete_case'])} | {fmt_cost(s_st['cost_per_itt_correct_usd'])} |",
+        f"| Lexical baseline (zero-LLM) | {s_lex['valid_rate'] * 100:.1f}% | {s_lex['itt_accuracy'] * 100:.1f}% {fmt_ci(s_lex['itt_accuracy_ci95'])} | {fmt_pct(s_lex['complete_case_accuracy'])} | {_fmt_opt(s_lex['kappa_itt_exact'])} | {_fmt_opt(s_lex['kappa_complete_case'])} | $0.000 |",
+        f"| `zai.glm-4.7-flash` (run 1) | {s_ch['valid_rate'] * 100:.1f}% | {s_ch['itt_accuracy'] * 100:.1f}% {fmt_ci(s_ch['itt_accuracy_ci95'])} | {fmt_pct(s_ch['complete_case_accuracy'])} | {_fmt_opt(s_ch['kappa_itt_exact'])} | {_fmt_opt(s_ch['kappa_complete_case'])} | {fmt_cost(s_ch['cost_per_itt_correct_usd'])} |",
+        f"| `claude-haiku-4-5` (run 1) | {s_st['valid_rate'] * 100:.1f}% | {s_st['itt_accuracy'] * 100:.1f}% {fmt_ci(s_st['itt_accuracy_ci95'])} | {fmt_pct(s_st['complete_case_accuracy'])} | {_fmt_opt(s_st['kappa_itt_exact'])} | {_fmt_opt(s_st['kappa_complete_case'])} | {fmt_cost(s_st['cost_per_itt_correct_usd'])} |",
         "",
         "### Paired Comparisons (Exact Two-Sided McNemar & Newcombe Method 10 95% CI)",
         "",
         "| Comparison (B vs A) | b (only B) | c (only A) | Δ ITT (pp) | Newcombe 95% CI (pp) | Exact p-value |",
         "|---|---:|---:|---:|---:|---:|",
-        f"| Haiku 4.5 vs. GLM-4.7-flash (overall) | {p_sc['b_only_second_correct']} | {p_sc['c_only_first_correct']} | {p_sc['delta_pp']:+.2f} | [{p_sc['delta_ci95_pp'][0]:+.2f}, {p_sc['delta_ci95_pp'][1]:+.2f}] | {p_sc['p_value_exact']:.4f} |",
-        f"| GLM-4.7-flash vs. Lexical (overall) | {p_cl['b_only_second_correct']} | {p_cl['c_only_first_correct']} | {p_cl['delta_pp']:+.2f} | [{p_cl['delta_ci95_pp'][0]:+.2f}, {p_cl['delta_ci95_pp'][1]:+.2f}] | {p_cl['p_value_exact']:.4f} |",
-        f"| Haiku 4.5 vs. Lexical (overall) | {p_sl['b_only_second_correct']} | {p_sl['c_only_first_correct']} | {p_sl['delta_pp']:+.2f} | [{p_sl['delta_ci95_pp'][0]:+.2f}, {p_sl['delta_ci95_pp'][1]:+.2f}] | {p_sl['p_value_exact']:.4f} |",
+        f"| Haiku 4.5 vs. GLM-4.7-flash (overall) | {p_sc['b_only_second_correct']} | {p_sc['c_only_first_correct']} | {p_sc['delta_pp']:+.2f} | [{p_sc['delta_ci95_pp'][0]:+.2f}, {p_sc['delta_ci95_pp'][1]:+.2f}] | {fmt_p(p_sc['p_value_exact_unrounded'])} |",
+        f"| GLM-4.7-flash vs. Lexical (overall) | {p_cl['b_only_second_correct']} | {p_cl['c_only_first_correct']} | {p_cl['delta_pp']:+.2f} | [{p_cl['delta_ci95_pp'][0]:+.2f}, {p_cl['delta_ci95_pp'][1]:+.2f}] | {fmt_p(p_cl['p_value_exact_unrounded'])} |",
+        f"| Haiku 4.5 vs. Lexical (overall) | {p_sl['b_only_second_correct']} | {p_sl['c_only_first_correct']} | {p_sl['delta_pp']:+.2f} | [{p_sl['delta_ci95_pp'][0]:+.2f}, {p_sl['delta_ci95_pp'][1]:+.2f}] | {fmt_p(p_sl['p_value_exact_unrounded'])} |",
     ]
     for tt, comps in sorted(results["paired_comparisons_by_task"].items()):
         for label, key in (
@@ -559,7 +570,7 @@ def render_results_markdown(results: dict[str, Any]) -> str:
         ):
             pc = comps[key]
             lines.append(
-                f"| {label} | {pc['b_only_second_correct']} | {pc['c_only_first_correct']} | {pc['delta_pp']:+.2f} | [{pc['delta_ci95_pp'][0]:+.2f}, {pc['delta_ci95_pp'][1]:+.2f}] | {pc['p_value_exact']:.4f} |"
+                f"| {label} | {pc['b_only_second_correct']} | {pc['c_only_first_correct']} | {pc['delta_pp']:+.2f} | [{pc['delta_ci95_pp'][0]:+.2f}, {pc['delta_ci95_pp'][1]:+.2f}] | {fmt_p(pc['p_value_exact_unrounded'])} |"
             )
 
     lines.extend(
@@ -590,7 +601,7 @@ def render_results_markdown(results: dict[str, Any]) -> str:
         [
             "",
             f"- **Pre-fixed anchor-size criterion (`P(|κ_n − κ_full| ≥ 0.15) ≤ 5%`):** GLM-4.7-flash reaches criterion at **`n = {anc['cheap_judge_min_n']}`**; Haiku 4.5 reaches criterion at **`n = {anc['strong_judge_min_n']}`** (at `n = 450`, without-replacement error against `κ_full` is 0 by definition).",
-            f"- **Superpopulation inference (`N = 450` stratified bootstrap 95% CI with replacement):** GLM-4.7-flash κ = **{_fmt_opt(boot_ch['point_estimate_kappa'])}** ([{_fmt_opt(boot_ch['ci95_low'], '.3f')}, {_fmt_opt(boot_ch['ci95_high'], '.3f')}], width {_fmt_opt(boot_ch['ci95_width'], '.3f')}); Haiku 4.5 κ = **{_fmt_opt(boot_st['point_estimate_kappa'])}** ([{_fmt_opt(boot_st['ci95_low'], '.3f')}, {_fmt_opt(boot_st['ci95_high'], '.3f')}], width {_fmt_opt(boot_st['ci95_width'], '.3f')}).",
+            f"- **Superpopulation inference (`N = 450` stratified bootstrap 95% CI with replacement):** GLM-4.7-flash κ = **{_fmt_opt(s_ch['kappa_itt_exact'])}** ([{_fmt_opt(boot_ch['ci95_low'], '.3f')}, {_fmt_opt(boot_ch['ci95_high'], '.3f')}], width {_fmt_opt(boot_ch['ci95_width'], '.3f')}); Haiku 4.5 κ = **{_fmt_opt(s_st['kappa_itt_exact'])}** ([{_fmt_opt(boot_st['ci95_low'], '.3f')}, {_fmt_opt(boot_st['ci95_high'], '.3f')}], width {_fmt_opt(boot_st['ci95_width'], '.3f')}).",
             "",
             "### Online Experiment Sizing (`power`-first report, `blocks_release = false`)",
             "",
